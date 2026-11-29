@@ -13,14 +13,20 @@ EntityContainer::~EntityContainer()
 
 void EntityContainer::addEntity(Entity* entity)
 {
+	m_newEntitiesMutex.lock();
+
 	uint32_t idx = m_currentEntities.size() + m_newEntities.size();
 	entity->setIdx(idx);
 	m_newEntities.emplace_back(entity);
+
+	m_newEntitiesMutex.unlock();
 }
 
 void EntityContainer::moveToNextFrame(const std::function<ComponentInterface* (const std::string&)>& instanciateComponent)
 {
 	const uint32_t sizeBeforePush = static_cast<uint32_t>(m_currentEntities.size());
+
+	m_newEntitiesMutex.lock();
 	for (Wolf::ResourceUniqueOwner<Entity>& entity : m_newEntities)
 	{
 		m_currentEntities.emplace_back(entity.release());
@@ -30,6 +36,7 @@ void EntityContainer::moveToNextFrame(const std::function<ComponentInterface* (c
 		Wolf::Debug::sendCriticalError("There are more entities than supported. All unique owner pointers has been changed resulting in garbage references for non owners");
 	}
 	m_newEntities.clear();
+	m_newEntitiesMutex.unlock();
 
 	for (uint32_t i = sizeBeforePush; i < m_currentEntities.size(); ++i)
 	{

@@ -265,6 +265,15 @@ void DrawManager::updateStreaming()
 	}
 	else if (Wolf::g_configuration->getUseMeshStreaming() && Wolf::g_configuration->getUseMeshlets())
 	{
+		struct NeededCluster
+		{
+			uint32_t m_registeredMeshIdx;
+			uint32_t m_clusterIdx;
+
+			bool operator==(const NeededCluster&) const = default;
+		};
+		std::vector<NeededCluster> clustersRequestedByMeshlets;
+
 		struct NeededMeshlet
 		{
 			uint32_t m_registeredMeshIdx;
@@ -345,6 +354,12 @@ void DrawManager::updateStreaming()
 					{
 						if (parentMeshlet.m_clusterIdx != -1)
 						{
+							if (clusters[parentMeshlet.m_clusterIdx]->m_meshlets.empty())
+							{
+								clustersRequestedByMeshlets.emplace_back(registeredMeshIdx, clusterIdx);
+								continue;
+							}
+
 							const Wolf::ResourceUniqueOwner<AssetMesh::Meshlet>& meshlet = clusters[parentMeshlet.m_clusterIdx]->m_meshlets[parentMeshlet.m_meshletIdx];
 							uint32_t parentGroupId = meshlet->m_groupIdAsChild;
 
@@ -433,6 +448,99 @@ void DrawManager::updateStreaming()
 					uploadCount++;
 			}
 		}
+
+		if (Wolf::g_configuration->getUseClusterStreaming())
+		{
+			std::vector<NeededCluster> neededClusters;
+
+			{
+				PROFILE_SCOPED("Find needed clusters")
+
+				std::vector<Wolf::InstanceMeshRenderer::ClusterFeedback> streamingFeedbacks;
+				m_instanceMeshRenderer->swapClusterFeedbacks(streamingFeedbacks);
+
+				for (const NeededCluster& cluster : clustersRequestedByMeshlets)
+				{
+					if(std::ranges::find(neededClusters, cluster) == neededClusters.end())
+					{
+						neededClusters.push_back(cluster);
+					}
+				}
+
+				for (uint32_t i = 0; i < streamingFeedbacks.size(); i++)
+				{
+					Wolf::InstanceMeshRenderer::ClusterFeedback streamingFeedback = streamingFeedbacks[i];
+
+					uint32_t registeredMeshIdx = 0;
+					for (; registeredMeshIdx < m_meshesRegistered.size(); registeredMeshIdx++)
+					{
+						if (m_meshesRegistered[registeredMeshIdx]->getMeshIdx() == streamingFeedback.m_meshIdx)
+						{
+							break;
+						}
+					}
+
+					if (registeredMeshIdx == m_meshesRegistered.size())
+					{
+						Wolf::Debug::sendCriticalError("Mesh not registered");
+					}
+
+					const NeededCluster neededCluster { .m_registeredMeshIdx = registeredMeshIdx, .m_clusterIdx = streamingFeedback.m_clusterIdx };
+					if(std::ranges::find(neededClusters, neededCluster) == neededClusters.end())
+					{
+						neededClusters.push_back(neededCluster);
+					}
+				}
+			}
+
+			{
+				PROFILE_SCOPED("Read files")
+
+				static size_t MAX_UPLOAD_COUNT = 8;
+				uint32_t uploadCount = 0;
+				uint32_t i = 0;
+				while (uploadCount < MAX_UPLOAD_COUNT && i < neededClusters.size())
+				{
+					NeededCluster& neededCluster = neededClusters[i++];
+					Wolf::ResourceUniqueOwner<InstancedMeshRegistered>& instancedMeshRegistered = m_meshesRegistered[neededCluster.m_registeredMeshIdx];
+					if (instancedMeshRegistered->requestLoadingForCluster(neededCluster.m_clusterIdx, m_instanceMeshRenderer, m_assetManager))
+					{
+						uploadCount++;
+					}
+				}
+			}
+		}
+	}
+}
+
+void computeClusterInfo(const AssetMesh::Cluster& sourceCluster, Wolf::InstanceMeshRenderer::MeshToRender::Cluster& targetCluster)
+{
+	targetCluster.m_meshlets.resize(sourceCluster.m_meshlets.size());
+	for (uint32_t meshletIdx = 0; meshletIdx < sourceCluster.m_meshlets.size(); ++meshletIdx)
+	{
+		const AssetMesh::Meshlet& meshlet = *sourceCluster.m_meshlets[meshletIdx];
+		Wolf::InstanceMeshRenderer::MeshToRender::Meshlet& targetMeshlet = targetCluster.m_meshlets[meshletIdx];
+		targetMeshlet.m_mesh = meshlet.m_mesh ? Wolf::NullableResourceNonOwner<Wolf::MeshInterface>(meshlet.m_mesh.createNonOwnerResource<Wolf::MeshInterface>()) : Wolf::NullableResourceNonOwner<Wolf::MeshInterface>();
+		targetMeshlet.m_boundingSphere = meshlet.m_boundingSphere;
+		targetMeshlet.m_groupIdAsParent = meshlet.m_groupIdAsParent;
+		targetMeshlet.m_groupIdAsChild = meshlet.m_groupIdAsChild;
+		targetMeshlet.m_parentGroupBoundingSphere = meshlet.m_parentGroupBoundingSphere;
+		targetMeshlet.m_lodError = meshlet.m_lodError;
+		targetMeshlet.m_parentLodError = meshlet.m_parentLodError;
+		targetMeshlet.m_coneAxis[0] = meshlet.m_coneAxis[0];
+		targetMeshlet.m_coneAxis[1] = meshlet.m_coneAxis[1];
+		targetMeshlet.m_coneAxis[2] = meshlet.m_coneAxis[2];
+		targetMeshlet.m_coneCutoff = meshlet.m_coneCutoff;
+	}
+
+	targetCluster.m_meshletGroups.resize(sourceCluster.m_meshletGroups.size());
+	for (uint32_t groupIdx = 0; groupIdx < sourceCluster.m_meshletGroups.size(); ++groupIdx)
+	{
+		const AssetMesh::MeshletGroup& group = *sourceCluster.m_meshletGroups[groupIdx];
+		Wolf::InstanceMeshRenderer::MeshToRender::MeshletGroup& targetGroup = targetCluster.m_meshletGroups[groupIdx];
+		targetGroup.m_boundingSphere = group.m_boundingSphere;
+		targetGroup.m_childrenMeshletIndices = group.m_childrenMeshletIndices;
+		targetGroup.m_hierarchyLevel = group.m_hierarchyLevel;
 	}
 }
 
@@ -455,33 +563,7 @@ Wolf::InstanceMeshRenderer::MeshToRender DrawManager::computeMeshToRender(AssetI
 			const AssetMesh::Cluster& sourceCluster = *clusters[clusterIdx];
 			Wolf::InstanceMeshRenderer::MeshToRender::Cluster& targetCluster = meshToRenderInfo.m_clusters[clusterIdx];
 
-			targetCluster.m_meshlets.resize(sourceCluster.m_meshlets.size());
-			for (uint32_t meshletIdx = 0; meshletIdx < sourceCluster.m_meshlets.size(); ++meshletIdx)
-			{
-				const AssetMesh::Meshlet& meshlet = *sourceCluster.m_meshlets[meshletIdx];
-				Wolf::InstanceMeshRenderer::MeshToRender::Meshlet& targetMeshlet = targetCluster.m_meshlets[meshletIdx];
-				targetMeshlet.m_mesh = meshlet.m_mesh ? Wolf::NullableResourceNonOwner<Wolf::MeshInterface>(meshlet.m_mesh.createNonOwnerResource<Wolf::MeshInterface>()) : Wolf::NullableResourceNonOwner<Wolf::MeshInterface>();
-				targetMeshlet.m_boundingSphere = meshlet.m_boundingSphere;
-				targetMeshlet.m_groupIdAsParent = meshlet.m_groupIdAsParent;
-				targetMeshlet.m_groupIdAsChild = meshlet.m_groupIdAsChild;
-				targetMeshlet.m_parentGroupBoundingSphere = meshlet.m_parentGroupBoundingSphere;
-				targetMeshlet.m_lodError = meshlet.m_lodError;
-				targetMeshlet.m_parentLodError = meshlet.m_parentLodError;
-				targetMeshlet.m_coneAxis[0] = meshlet.m_coneAxis[0];
-				targetMeshlet.m_coneAxis[1] = meshlet.m_coneAxis[1];
-				targetMeshlet.m_coneAxis[2] = meshlet.m_coneAxis[2];
-				targetMeshlet.m_coneCutoff = meshlet.m_coneCutoff;
-			}
-
-			targetCluster.m_meshletGroups.resize(sourceCluster.m_meshletGroups.size());
-			for (uint32_t groupIdx = 0; groupIdx < sourceCluster.m_meshletGroups.size(); ++groupIdx)
-			{
-				const AssetMesh::MeshletGroup& group = *sourceCluster.m_meshletGroups[groupIdx];
-				Wolf::InstanceMeshRenderer::MeshToRender::MeshletGroup& targetGroup = targetCluster.m_meshletGroups[groupIdx];
-				targetGroup.m_boundingSphere = group.m_boundingSphere;
-				targetGroup.m_childrenMeshletIndices = group.m_childrenMeshletIndices;
-				targetGroup.m_hierarchyLevel = group.m_hierarchyLevel;
-			}
+			computeClusterInfo(sourceCluster, targetCluster);
 		}
 	}
 	else
@@ -539,8 +621,7 @@ Wolf::InstanceMeshRenderer::MeshToRender DrawManager::computeMeshToRender(AssetI
 	return meshToRenderInfo;
 }
 
-DrawManager::InstancedMeshRegistered::InstancedMeshRegistered(const Wolf::InstanceMeshRenderer::MeshToRender& meshToRender, AssetId meshAssetId,
-	const Wolf::ResourceNonOwner<Wolf::InstanceMeshRenderer>& instanceMeshRenderer)
+DrawManager::InstancedMeshRegistered::InstancedMeshRegistered(const Wolf::InstanceMeshRenderer::MeshToRender& meshToRender, AssetId meshAssetId, const Wolf::ResourceNonOwner<Wolf::InstanceMeshRenderer>& instanceMeshRenderer)
 	: m_meshAssetId(meshAssetId)
 {
 	if (Wolf::g_configuration->getUseMeshlets())
@@ -563,7 +644,7 @@ DrawManager::InstancedMeshRegistered::InstancedMeshRegistered(const Wolf::Instan
 	}
 
 	m_firstMeshletIdxPerCluster.resize(meshToRender.m_clusters.size());
-	m_meshIdx = instanceMeshRenderer->registerMesh(meshToRender, &m_firstMeshletIdxPerCluster);
+	m_meshIdx = instanceMeshRenderer->registerMesh(meshToRender, &m_firstMeshletIdxPerCluster, &m_firstGlobalClusterIdx);
 }
 
 DrawManager::InstancedMeshRegistered::MemoryAllocated DrawManager::InstancedMeshRegistered::requestLoadingForLOD(uint32_t lod, const Wolf::ResourceNonOwner<Wolf::InstanceMeshRenderer>& instanceMeshRenderer,
@@ -630,6 +711,28 @@ uint32_t DrawManager::InstancedMeshRegistered::requestLoadingForMeshlet(uint32_t
 
 	instanceMeshRenderer->registerMeshletData(m_meshIdx, meshletIdx + m_firstMeshletIdxPerCluster[clusterIdx], meshAsset->getClusters()[clusterIdx]->m_meshlets[meshletIdx]->m_mesh.createNonOwnerResource<Wolf::MeshInterface>());
 	return 0;
+}
+
+bool DrawManager::InstancedMeshRegistered::requestLoadingForCluster(uint32_t clusterIdx, const Wolf::ResourceNonOwner<Wolf::InstanceMeshRenderer>& instanceMeshRenderer, const Wolf::ResourceNonOwner<AssetManager>& assetManager)
+{
+	Wolf::ResourceNonOwner<AssetMesh> meshAsset = assetManager->getMeshAsset(m_meshAssetId);
+	bool clusterWasAlreadyLoaded = !meshAsset->getClusters()[clusterIdx]->m_meshlets.empty();
+
+	if (!clusterWasAlreadyLoaded)
+	{
+		meshAsset->loadCluster(clusterIdx);
+	}
+	else
+	{
+		return false;
+	}
+
+	const AssetMesh::Cluster& sourceCluster = *meshAsset->getClusters()[clusterIdx];
+	Wolf::InstanceMeshRenderer::MeshToRender::Cluster targetCluster;
+	computeClusterInfo(sourceCluster, targetCluster);
+	instanceMeshRenderer->registerCluster(m_firstGlobalClusterIdx + clusterIdx, targetCluster, &m_firstMeshletIdxPerCluster[clusterIdx]);
+
+	return true;
 }
 
 bool DrawManager::InstancedMeshRegistered::isSame(const Wolf::InstanceMeshRenderer::MeshToRender& otherMeshToRender) const

@@ -59,8 +59,15 @@ void ExternalSceneComponent::updateBeforeFrame(const Wolf::Timer& globalTimer, c
 
         	for (uint32_t i = 0; i < instances.size(); i++)
         	{
-        		const ExternalSceneLoader::InstanceData& instance = instances[i];
+        		// TEMP: remove negative scale instances
+        	    glm::mat3 upper3x3(instances[i].m_transform);
+                if (glm::determinant(upper3x3) < 0.0f)
+                {
+	                Wolf::Debug::sendWarning("Instance " + std::to_string(i) + " has negative scale, removing it.");
+                	continue;
+                }
 
+        		const ExternalSceneLoader::InstanceData& instance = instances[i];
         		AssetId modelAssetId = modelAssetsId[instance.m_meshIdx];
 
         		std::string modelName = m_assetManager->computeModelName(modelAssetId);

@@ -149,17 +149,9 @@ AssetMesh::LoadLODResult AssetMesh::loadLOD(uint32_t lodIdx, uint32_t lodType)
 	Wolf::ResourceUniqueOwner<MeshFormatter> meshFormatter;
 	loadMeshFormatter(meshFormatter, { lodIdx, lodType});
 
-	VkBufferUsageFlags additionalFlags = 0;
-	if (g_editorConfiguration->getEnableRayTracing())
-	{
-		additionalFlags |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-	}
-	else if (Wolf::g_configuration->getUseMeshlets())
-	{
-		additionalFlags |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-	}
-
 	LoadLODResult result { LoadLODResult::Result::REQUESTED };
+
+	VkBufferUsageFlags additionalFlags = computeMeshAdditionalFlags();
 
 	if (lodIdx == 0)
 	{
@@ -298,6 +290,17 @@ void AssetMesh::loadMeshlet(uint32_t clusterIdx, uint32_t meshletIdx)
 		Wolf::BoundingSphere(), additionalFlags, additionalFlags));
 }
 
+void AssetMesh::loadCluster(uint32_t clusterIdx)
+{
+	PROFILE_FUNCTION
+
+	MeshFormatter::Cluster cluster;
+	MeshFormatter::readCluster(cluster, clusterIdx, MeshFormatter::computeCacheFolder(m_loadingPath), false);
+
+	Wolf::ResourceUniqueOwner<Cluster>& internalCluster = m_clusters[clusterIdx];
+	registerCluster(cluster, internalCluster, Wolf::NullableResourceNonOwner<MeshFormatter>());
+}
+
 AssetMesh::LOD AssetMesh::getLOD(uint32_t lod, uint32_t lodType, bool ignoreDelayForLODInConstruction)
 {
 	if (Wolf::g_configuration->getUseMeshlets())
@@ -372,7 +375,8 @@ MeshFormatter* AssetMesh::computeMeshFormatter()
 
 void AssetMesh::loadMeshFormatter(Wolf::ResourceUniqueOwner<MeshFormatter>& meshFormatter, MeshFormatter::ReadSpecificLODInfo readSpecificLODInfo)
 {
-	meshFormatter.reset(new MeshFormatter(m_loadingPath, m_assetManager, !Wolf::g_configuration->getUseMeshStreaming(), readSpecificLODInfo));
+	meshFormatter.reset(new MeshFormatter(m_loadingPath, m_assetManager, !Wolf::g_configuration->getUseMeshStreaming(), readSpecificLODInfo,
+		!Wolf::g_configuration->getUseClusterStreaming()));
 	if (!meshFormatter->isMeshLoaded())
 	{
 		if (m_staticVertices.empty() && m_skeletonVertices.empty() && m_positionsCacheFilename.empty())
@@ -433,7 +437,8 @@ void AssetMesh::loadMeshFormatter(Wolf::ResourceUniqueOwner<MeshFormatter>& mesh
 		if (Wolf::g_configuration->getUseMeshStreaming())
 		{
 			meshFormatter.reset(nullptr);
-			meshFormatter.reset(new MeshFormatter(m_loadingPath, m_assetManager, !Wolf::g_configuration->getUseMeshStreaming(), readSpecificLODInfo));
+			meshFormatter.reset(new MeshFormatter(m_loadingPath, m_assetManager, !Wolf::g_configuration->getUseMeshStreaming(), readSpecificLODInfo,
+				!Wolf::g_configuration->getUseClusterStreaming()));
 		}
 	}
 }
@@ -460,42 +465,7 @@ void AssetMesh::loadMesh()
 		for (const MeshFormatter::Cluster& cluster : clusters)
 		{
 			Wolf::ResourceUniqueOwner<Cluster>& newCluster = m_clusters.emplace_back(new Cluster());
-			for (const MeshFormatter::Meshlet& meshlet : cluster.m_meshlets)
-			{
-				const std::vector<uint8_t>& indices = meshlet.m_indices;
-				std::vector<uint32_t> indices32bits;
-				indices32bits.reserve(indices.size());
-				for (uint8_t idx : indices)
-				{
-					indices32bits.push_back(idx);
-				}
-
-				Wolf::ResourceUniqueOwner<Meshlet>& newMeshlet = newCluster->m_meshlets.emplace_back(new Meshlet());
-				if (!meshlet.m_staticVertices.empty())
-				{
-					newMeshlet->m_mesh.reset(new Wolf::Mesh(meshlet.m_staticVertices, indices32bits, m_bufferPoolInterface, m_pushDataToGPUManager, meshFormatter->getAABB(),
-						meshFormatter->getBoundingSphere(), additionalFlags, additionalFlags));
-				}
-				newMeshlet->m_boundingSphere = meshlet.m_boundingSphere;
-				newMeshlet->m_groupIdAsParent = meshlet.m_groupIdAsParent;
-				newMeshlet->m_groupIdAsChild = meshlet.m_groupIdAsChild;
-				newMeshlet->m_parentGroupBoundingSphere = meshlet.m_parentGroupBoundingSphere;
-				newMeshlet->m_lodError = meshlet.m_lodError;
-				newMeshlet->m_parentLodError = meshlet.m_parentLodError;
-				newMeshlet->m_coneAxis[0] = meshlet.m_coneAxis[0];
-				newMeshlet->m_coneAxis[1] = meshlet.m_coneAxis[1];
-				newMeshlet->m_coneAxis[2] = meshlet.m_coneAxis[2];
-				newMeshlet->m_coneCutoff = meshlet.m_coneCutoff;
-			}
-
-			for (const MeshFormatter::MeshletGroup& meshletGroup : cluster.m_meshletGroups)
-			{
-				Wolf::ResourceUniqueOwner<MeshletGroup>& newMeshletGroup = newCluster->m_meshletGroups.emplace_back(new MeshletGroup());
-				newMeshletGroup->m_boundingSphere = meshletGroup.m_boundingSphere;
-				newMeshletGroup->m_childrenMeshletIndices = meshletGroup.m_childrenMeshletIndices;
-				newMeshletGroup->m_hierarchyLevel = meshletGroup.m_hierarchyLevel;
-				newMeshletGroup->m_parentMeshlets = meshletGroup.m_parentMeshlets;
-			}
+			registerCluster(cluster, newCluster, meshFormatter.createNonOwnerResource());
 		}
 	}
 	else
@@ -691,4 +661,62 @@ void AssetMesh::buildBLAS(uint32_t lod, uint32_t lodType, const std::string& fil
 	createInfo.name = "filename " + filename + ", lod type " + std::to_string(lodType) + ", lod " + std::to_string(lod);
 
 	m_bottomLevelAccelerationStructures[lodType][lod].reset(Wolf::BottomLevelAccelerationStructure::createBottomLevelAccelerationStructure(createInfo));
+}
+
+void AssetMesh::registerCluster(const MeshFormatter::Cluster& inputCluster, Wolf::ResourceUniqueOwner<Cluster>& outputCluster, Wolf::NullableResourceNonOwner<MeshFormatter> meshFormatter)
+{
+	VkBufferUsageFlags additionalFlags = computeMeshAdditionalFlags();
+
+	for (const MeshFormatter::Meshlet& meshlet : inputCluster.m_meshlets)
+	{
+		const std::vector<uint8_t>& indices = meshlet.m_indices;
+		std::vector<uint32_t> indices32bits;
+		indices32bits.reserve(indices.size());
+		for (uint8_t idx : indices)
+		{
+			indices32bits.push_back(idx);
+		}
+
+		Wolf::ResourceUniqueOwner<Meshlet>& newMeshlet = outputCluster->m_meshlets.emplace_back(new Meshlet());
+		if (!meshlet.m_staticVertices.empty())
+		{
+			if (!meshFormatter)
+			{
+				Wolf::Debug::sendCriticalError("Can't retrieve mesh info for mesh computation");
+			}
+
+			newMeshlet->m_mesh.reset(new Wolf::Mesh(meshlet.m_staticVertices, indices32bits, m_bufferPoolInterface, m_pushDataToGPUManager, meshFormatter->getAABB(),
+				meshFormatter->getBoundingSphere(), additionalFlags, additionalFlags));
+		}
+		newMeshlet->m_boundingSphere = meshlet.m_boundingSphere;
+		newMeshlet->m_groupIdAsParent = meshlet.m_groupIdAsParent;
+		newMeshlet->m_groupIdAsChild = meshlet.m_groupIdAsChild;
+		newMeshlet->m_parentGroupBoundingSphere = meshlet.m_parentGroupBoundingSphere;
+		newMeshlet->m_lodError = meshlet.m_lodError;
+		newMeshlet->m_parentLodError = meshlet.m_parentLodError;
+		newMeshlet->m_coneAxis[0] = meshlet.m_coneAxis[0];
+		newMeshlet->m_coneAxis[1] = meshlet.m_coneAxis[1];
+		newMeshlet->m_coneAxis[2] = meshlet.m_coneAxis[2];
+		newMeshlet->m_coneCutoff = meshlet.m_coneCutoff;
+	}
+
+	for (const MeshFormatter::MeshletGroup& meshletGroup : inputCluster.m_meshletGroups)
+	{
+		Wolf::ResourceUniqueOwner<MeshletGroup>& newMeshletGroup = outputCluster->m_meshletGroups.emplace_back(new MeshletGroup());
+		newMeshletGroup->m_boundingSphere = meshletGroup.m_boundingSphere;
+		newMeshletGroup->m_childrenMeshletIndices = meshletGroup.m_childrenMeshletIndices;
+		newMeshletGroup->m_hierarchyLevel = meshletGroup.m_hierarchyLevel;
+		newMeshletGroup->m_parentMeshlets = meshletGroup.m_parentMeshlets;
+	}
+}
+
+VkBufferUsageFlags AssetMesh::computeMeshAdditionalFlags()
+{
+	VkBufferUsageFlags additionalFlags = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+	if (g_editorConfiguration->getEnableRayTracing())
+	{
+		additionalFlags |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+	}
+
+	return additionalFlags;
 }

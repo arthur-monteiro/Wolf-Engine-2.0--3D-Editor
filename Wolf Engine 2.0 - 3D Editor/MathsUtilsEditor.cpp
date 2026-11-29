@@ -89,3 +89,36 @@ void computeTransformFromTwoPoints(const glm::vec3& p0, const glm::vec3& p1, glm
 	glm::mat4 t = glm::translate(glm::mat4(1.0f), p0);*/
 	//outTransform = t * glm::mat4(glm::transpose(rz * rx));
 }
+
+Wolf::BoundingSphere mergeBoundingSpheres(const Wolf::BoundingSphere& a, const Wolf::BoundingSphere& b)
+{
+	if (a.getRadius() <= 0.0f)
+	{
+		return b;
+	}
+	if (b.getRadius() <= 0.0f)
+	{
+		return a;
+	}
+
+	const glm::vec3 delta = b.getCenter() - a.getCenter();
+	const float dist = glm::length(delta);
+
+	if (a.getRadius() >= dist + b.getRadius())
+	{
+		return a;
+	}
+	if (b.getRadius() >= dist + a.getRadius())
+	{
+		return b;
+	}
+
+	const float newRadius = 0.5f * (a.getRadius() + b.getRadius() + dist);
+	glm::vec3 newCenter = a.getCenter();
+	if (dist > 1e-6f)
+	{
+		newCenter += (delta / dist) * (newRadius - a.getRadius());
+	}
+
+	return {newCenter, newRadius};
+}

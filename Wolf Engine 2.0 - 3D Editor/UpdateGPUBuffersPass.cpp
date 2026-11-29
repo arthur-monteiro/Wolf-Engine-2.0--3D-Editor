@@ -70,7 +70,9 @@ void UpdateGPUBuffersPass::submit(const Wolf::SubmitContext& context)
 {
 	if (m_transferRecordedThisFrame)
 	{
-		std::vector<const Wolf::Semaphore*> waitSemaphores{ };
+		// waiting for instance mesh renderer to not disturb it with new data.
+		// Ideally it should be inversed: instance mesh renderer waiting for copies to be done. It's adding 1 frame latency here
+		std::vector<const Wolf::Semaphore*> waitSemaphores{ context.instanceRendererBuffersAvailableSemaphore };
 		const std::vector<const Wolf::Semaphore*> signalSemaphores{ getSemaphore(context.swapChainImageIndex) };
 		m_commandBuffer->submit(waitSemaphores, signalSemaphores, nullptr);
 	}

@@ -24,7 +24,7 @@ public:
         uint32_t m_lod = -1;
         uint32_t m_lodType = -1;
     };
-    MeshFormatter(const std::string& filename, AssetManager* assetManager, bool readLODData, ReadSpecificLODInfo readSpecificLOD);
+    MeshFormatter(const std::string& filename, AssetManager* assetManager, bool readLODData, ReadSpecificLODInfo readSpecificLOD, bool readClusterData);
 
     static std::string computeCacheFolder(const std::string& filename);
     static bool doesValidCacheExist(const std::string& filename);
@@ -111,6 +111,8 @@ public:
         std::vector<Meshlet> m_meshlets;
         std::vector<MeshletGroup> m_meshletGroups;
 
+        Wolf::BoundingSphere m_boundingSphere;
+
     private:
         std::vector<uint32_t> m_globalMeshletIndices;
         std::vector<uint32_t> m_globalMeshletGroupIndices;
@@ -118,6 +120,8 @@ public:
         friend class MeshFormatter;
     };
     const std::vector<Cluster>& getClusters() const { return m_clusters; }
+
+    static void readCluster(Cluster& outCluster, uint32_t clusterIdx, const std::string& cacheFolder, bool readMeshData);
 
     const std::vector<Wolf::MaterialsGPUManager::TextureSetInfo>& getTextureSetsInfo() const { return m_textureSetsInfo; }
     const Wolf::ResourceUniqueOwner<AnimationData>& getAnimationData() const { return m_animationData; }
@@ -130,7 +134,7 @@ private:
     void buildMeshletHierarchy();
     void computeMeshlets(const std::vector<Vertex3D>& vertices, const std::vector<uint32_t>& indices, std::vector<uint32_t>& outMeshletIndices, float currentLodError);
     void buildClusters(int32_t lastHierarchyLevel);
-    void readClusters(uint32_t clusterCount, bool readMeshData);
+    void readClusters(uint32_t clusterCount, bool readClusterData, bool readMeshData);
     void populateClusterData(Cluster& cluster, bool includeWorstLevelMeshlets);
     static void writeMeshlet(std::ofstream& file, const Meshlet& meshlet);
     static void readMeshlet(std::ifstream& file, Meshlet& outMeshlet);
@@ -166,8 +170,9 @@ private:
     {
         std::vector<uint32_t> m_meshletIndices;
     };
-    std::vector<MeshletGroupInternal> computeMeshletGroups(const std::vector<uint32_t>& meshlets, uint32_t targetGroupSize);
-    Wolf::BoundingSphere computeMeshletsForGroup(const MeshletGroupInternal& group, std::vector<uint32_t>& outMeshletIndices, bool isRootGroup);
+    void groupMeshletsWithMetis(std::vector<MeshletGroupInternal>& outGroups, const std::vector<uint32_t>& candidateMeshletIndices, uint32_t targetGroupSize, float tolerance = 1.05f) const;
+    void computeMeshletGroups(std::vector<MeshletGroupInternal>& outMeshletGroups, std::unordered_map<glm::vec3, uint32_t>& outGroupCountsByVertexPosition, const std::vector<uint32_t>& meshlets, uint32_t targetGroupSize);
+    Wolf::BoundingSphere computeMeshletsForGroup(const MeshletGroupInternal& group, const std::unordered_map<glm::vec3, uint32_t>& groupCountsByVertexPosition, std::vector<uint32_t>& outMeshletIndices, bool isRootGroup);
     static uint32_t computeMeshletCount(const std::vector<Vertex3D>& vertices, const std::vector<uint32_t>& indices);
 
     bool m_isMeshCentered;

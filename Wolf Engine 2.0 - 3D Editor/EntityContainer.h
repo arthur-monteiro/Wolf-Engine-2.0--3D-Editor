@@ -25,4 +25,5 @@ private:
 
 	std::vector<Wolf::ResourceUniqueOwner<Entity>> m_currentEntities;
 	std::vector<Wolf::ResourceUniqueOwner<Entity>> m_newEntities;
+	std::mutex m_newEntitiesMutex;
 };

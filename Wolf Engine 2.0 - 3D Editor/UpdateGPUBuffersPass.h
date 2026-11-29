@@ -93,6 +93,7 @@ private:
 		void garbageCollect();
 
 		Wolf::ResourceNonOwner<Wolf::Buffer> getBuffer(const BufferPoolInstance& bufferPoolInstance) override;
+		std::mutex& getMutex() { return m_mutex;}
 
 	private:
 		void allocateNewBuffer();
@@ -126,7 +127,9 @@ private:
 
 				{
 					PROFILE_SCOPED("Transfer CPU memory")
+					m_stagingBufferPool->getMutex().lock(); // TODO: remove that lock (one staging buffer per thread?)
 					m_stagingBufferPool->getBuffer(m_stagingBufferPoolInstance)->transferCPUMemory(data, m_request.getSize(), m_stagingBufferPoolInstance.m_bufferOffset);
+					m_stagingBufferPool->getMutex().unlock();
 				}
 
 				m_mode = Mode::COPY;

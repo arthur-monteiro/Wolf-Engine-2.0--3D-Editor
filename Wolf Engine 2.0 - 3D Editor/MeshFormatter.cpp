@@ -4,7 +4,10 @@
 #include <fstream>
 #include <limits>
 #include <meshoptimizer.h>
+#include <metis.h>
 #include <ranges>
+#include <unordered_map>
+#include <unordered_set>
 
 #include <ConfigurationHelper.h>
 
@@ -41,6 +44,7 @@ void MeshFormatter::optimizeMeshData(std::vector<T>& outputVertices, std::vector
 template <typename T>
 void MeshFormatter::computeMeshInfo(std::vector<T>& vertices, const std::string& filename)
 {
+	Wolf::Timer timer("Compute info");
 	Wolf::Debug::sendInfo("Compute info...");
 
 	glm::vec3 minPos(1'000'000.f);
@@ -98,6 +102,7 @@ void MeshFormatter::computeMeshInfo(std::vector<T>& vertices, const std::string&
 template <typename T>
 void MeshFormatter::createLODs(std::vector<T>& vertices, uint32_t generateDefaultLODCount, uint32_t generateSloppyLODCount)
 {
+	Wolf::Timer timer("Create LODs");
     Wolf::Debug::sendInfo("Creating LODs...");
 
     auto processLOD = [&](uint32_t maxCount, bool isSloppy, auto& outStorage)
@@ -117,6 +122,14 @@ void MeshFormatter::createLODs(std::vector<T>& vertices, uint32_t generateDefaul
         	static_assert(offsetof(T, pos) == 0);
             if (isSloppy)
             {
+            	for (uint32_t idx : m_indices)
+            	{
+            		if (idx >= vertices.size())
+            		{
+            			Wolf::Debug::sendCriticalError("");
+            		}
+            	}
+
                 resultCount = meshopt_simplifySloppy(lodIndices.data(), m_indices.data(), m_indices.size(),
                     reinterpret_cast<const float*>(vertices.data()), vertices.size(), sizeof(T), targetIndexCount, targetError, &lodError);
             }
@@ -156,7 +169,7 @@ void MeshFormatter::createLODs(std::vector<T>& vertices, uint32_t generateDefaul
     processLOD(generateSloppyLODCount, true, m_sloppySimplifiedLODs);
 }
 
-MeshFormatter::MeshFormatter(const std::string& filename, AssetManager* assetManager, bool readLODData, ReadSpecificLODInfo readSpecificLOD) : m_assetManager(assetManager)
+MeshFormatter::MeshFormatter(const std::string& filename, AssetManager* assetManager, bool readLODData, ReadSpecificLODInfo readSpecificLOD, bool readClusterData) : m_assetManager(assetManager)
 {
 	m_cacheFolder = computeCacheFolder(filename);
 	std::string meshInfoFilepath = m_cacheFolder + "meshInfo.bin";
@@ -202,7 +215,7 @@ MeshFormatter::MeshFormatter(const std::string& filename, AssetManager* assetMan
 		}
 		else
 		{
-			readClusters(clusterCount, readLODData);
+			readClusters(clusterCount, readClusterData, readLODData);
 		}
 
 		size_t textureSetCount = 0;
@@ -433,6 +446,7 @@ void MeshFormatter::computeData(const DataInput& input)
 
 		uint32_t meshletCount = static_cast<uint32_t>(cluster.m_meshlets.size());
 		clusterCacheFile.write(reinterpret_cast<const char*>(&meshletCount), sizeof(meshletCount));
+		clusterCacheFile.write(reinterpret_cast<const char*>(&cluster.m_boundingSphere), sizeof(Wolf::BoundingSphere));
 		for (uint32_t meshletIdx = 0; meshletIdx < meshletCount; ++meshletIdx)
 		{
 			writeMeshlet(clusterCacheFile, cluster.m_meshlets[meshletIdx]);
@@ -513,8 +527,57 @@ std::string MeshFormatter::computeCacheFolder(const std::string& filename)
 	return  g_editorConfiguration->getCacheFolderPath() + "/" + escapedFilename + "/";
 }
 
-void MeshFormatter::readLODs(bool readLODData, ReadSpecificLODInfo readSpecificLOD, uint32_t defaultLODCount, const std::vector<uint32_t>& indexCountPerDefaultLOD,
-	const std::vector<uint32_t>& indexCountPerSloppyLOD)
+void MeshFormatter::readCluster(Cluster& outCluster, uint32_t clusterIdx, const std::string& cacheFolder, bool readMeshData)
+{
+	std::filesystem::path clustersFolder = std::filesystem::path(cacheFolder) / "clusters";
+	std::filesystem::path clusterFolder = clustersFolder / ("cluster" + std::to_string(clusterIdx));
+	std::filesystem::path clusterFilepath = clusterFolder / "cluster.bin";
+	std::ifstream clusterCacheFile(clusterFilepath, std::ios::in | std::ios::binary);
+	if (!clusterCacheFile.is_open())
+	{
+		Wolf::Debug::sendCriticalError("Can't open cluster cache file for reading");
+	}
+
+	uint32_t meshletCount = 0;
+	clusterCacheFile.read(reinterpret_cast<char*>(&meshletCount), sizeof(meshletCount));
+	clusterCacheFile.read(reinterpret_cast<char*>(&outCluster.m_boundingSphere), sizeof(Wolf::BoundingSphere));
+	outCluster.m_meshlets.resize(meshletCount);
+	for (uint32_t meshletIdx = 0; meshletIdx < meshletCount; ++meshletIdx)
+	{
+		readMeshlet(clusterCacheFile, outCluster.m_meshlets[meshletIdx]);
+
+		if (readMeshData || clusterIdx == 0)
+		{
+			std::filesystem::path meshletFilepath = clusterFolder / ("meshlet" + std::to_string(meshletIdx) + ".bin");
+			std::ifstream meshletCacheFile(meshletFilepath, std::ios::in | std::ios::binary);
+			if (!meshletCacheFile.is_open())
+			{
+				Wolf::Debug::sendCriticalError("Can't open meshlet cache file for reading");
+			}
+			CacheHelper::readVector(meshletCacheFile, outCluster.m_meshlets[meshletIdx].m_staticVertices);
+			CacheHelper::readVector(meshletCacheFile, outCluster.m_meshlets[meshletIdx].m_indices);
+			if (!meshletCacheFile)
+			{
+				Wolf::Debug::sendCriticalError("Failed to read meshlet cache file");
+			}
+		}
+	}
+
+	uint32_t meshletGroupCount = 0;
+	clusterCacheFile.read(reinterpret_cast<char*>(&meshletGroupCount), sizeof(meshletGroupCount));
+	outCluster.m_meshletGroups.resize(meshletGroupCount);
+	for (MeshletGroup& meshletGroup : outCluster.m_meshletGroups)
+	{
+		readMeshletGroup(clusterCacheFile, meshletGroup);
+	}
+
+	if (!clusterCacheFile)
+	{
+		Wolf::Debug::sendCriticalError("Failed to read cluster cache");
+	}
+}
+
+void MeshFormatter::readLODs(bool readLODData, ReadSpecificLODInfo readSpecificLOD, uint32_t defaultLODCount, const std::vector<uint32_t>& indexCountPerDefaultLOD, const std::vector<uint32_t>& indexCountPerSloppyLOD)
 {
 	auto decompressAndReadBuffers = [&](std::ifstream& inputFile, std::vector<Vertex3D>& staticVertices, std::vector<SkeletonVertex>& skeletonVertices, std::vector<uint32_t>& indices)
 		{
@@ -669,113 +732,122 @@ void MeshFormatter::readLODs(bool readLODData, ReadSpecificLODInfo readSpecificL
 
 void MeshFormatter::buildMeshletHierarchy()
 {
-    Wolf::Debug::sendInfo("Building meshlet hierarchy");
-
-    m_meshlets.clear();
-	m_meshletGroups.clear();
-
-    std::vector<uint32_t> currentLevelMeshletIndices;
-    computeMeshlets(m_staticVertices, m_indices, currentLevelMeshletIndices, 0.0f);
-
-    Wolf::Debug::sendInfo("Computed " + std::to_string(currentLevelMeshletIndices.size()) + " base meshlets");
-
-	if (currentLevelMeshletIndices.empty())
-	{
-		Wolf::Debug::sendCriticalError("No meshlet created");
-	}
-	else if (currentLevelMeshletIndices.size() == 1)
-	{
-		MeshletGroup& meshletGroup = m_meshletGroups.emplace_back();
-		meshletGroup.m_boundingSphere = m_boundingSphere;
-		meshletGroup.m_childrenMeshletIndices.fill(-1);
-		meshletGroup.m_childrenMeshletIndices[0] = 0;
-
-		m_meshlets[0].m_groupIdAsChild = 0;
-	}
-
 	int32_t hierarchyLevel = 0;
 
-    while (currentLevelMeshletIndices.size() > 1)
-    {
-	    constexpr uint32_t TARGET_GROUP_SIZE = 4;
+	{
+		Wolf::Debug::sendInfo("Building meshlet hierarchy");
+		Wolf::Timer buildMeshletHierarchyTimer("Building meshlet hierarchy");
 
-	    Wolf::Debug::sendInfo("Merging to new level (" + std::to_string(currentLevelMeshletIndices.size()) + " meshlets remaining)");
+	    m_meshlets.clear();
+		m_meshletGroups.clear();
 
-        std::vector<MeshletGroupInternal> meshletGroups;
-        bool isRootPass = (currentLevelMeshletIndices.size() <= TARGET_GROUP_SIZE);
+	    std::vector<uint32_t> currentLevelMeshletIndices;
+	    computeMeshlets(m_staticVertices, m_indices, currentLevelMeshletIndices, 0.0f);
 
-        if (isRootPass)
-        {
-            MeshletGroupInternal rootGroup;
-            rootGroup.m_meshletIndices = currentLevelMeshletIndices;
-            meshletGroups.push_back(rootGroup);
-        }
-        else
-        {
-            meshletGroups = computeMeshletGroups(currentLevelMeshletIndices, TARGET_GROUP_SIZE);
-        }
+	    Wolf::Debug::sendInfo("Computed " + std::to_string(currentLevelMeshletIndices.size()) + " base meshlets");
 
-        std::vector<uint32_t> nextLevelMeshletIndices;
+		if (currentLevelMeshletIndices.empty())
+		{
+			Wolf::Debug::sendCriticalError("No meshlet created");
+		}
+		else if (currentLevelMeshletIndices.size() == 1)
+		{
+			MeshletGroup& meshletGroup = m_meshletGroups.emplace_back();
+			meshletGroup.m_boundingSphere = m_boundingSphere;
+			meshletGroup.m_childrenMeshletIndices.fill(-1);
+			meshletGroup.m_childrenMeshletIndices[0] = 0;
 
-        for (const MeshletGroupInternal& group : meshletGroups)
-        {
-            uint32_t previousSize = static_cast<uint32_t>(m_meshlets.size());
+			m_meshlets[0].m_groupIdAsChild = 0;
+		}
 
-            std::vector<uint32_t> createdMeshletIndices;
-            Wolf::BoundingSphere groupSphere = computeMeshletsForGroup(group, createdMeshletIndices, isRootPass);
+	    while (currentLevelMeshletIndices.size() > 1)
+	    {
+		    constexpr uint32_t TARGET_GROUP_SIZE = 4;
 
-        	MeshletGroup& meshletGroup = m_meshletGroups.emplace_back();
-        	meshletGroup.m_boundingSphere = groupSphere;
-        	meshletGroup.m_childrenMeshletIndices.fill(-1);
-        	meshletGroup.m_hierarchyLevel = hierarchyLevel;
+		    Wolf::Debug::sendInfo("Merging to new level (" + std::to_string(currentLevelMeshletIndices.size()) + " meshlets remaining, hierarchy level is " + std::to_string(hierarchyLevel) + ")");
 
-        	if (group.m_meshletIndices.size() > meshletGroup.m_childrenMeshletIndices.size())
-        	{
-        		Wolf::Debug::sendCriticalError("Too much children meshlets");
-        	}
-        	for (size_t j = 0; j < group.m_meshletIndices.size(); ++j)
-        	{
-        		meshletGroup.m_childrenMeshletIndices[j] = group.m_meshletIndices[j];
-        	}
+	        std::vector<MeshletGroupInternal> meshletGroups;
+	        bool isRootPass = (currentLevelMeshletIndices.size() <= TARGET_GROUP_SIZE);
 
-        	for (uint32_t childMeshletIdx : group.m_meshletIndices)
-        	{
-        		Meshlet& childMeshlet = m_meshlets[childMeshletIdx];
-				childMeshlet.m_groupIdAsChild = static_cast<uint32_t>(m_meshletGroups.size()) - 1;
-        	}
-        	for (uint32_t createdMeshletIdx : createdMeshletIndices)
-        	{
-        		Meshlet& parentMeshlet = m_meshlets[createdMeshletIdx];
-				parentMeshlet.m_groupIdAsParent = static_cast<uint32_t>(m_meshletGroups.size()) - 1;
-        	}
+	    	std::unordered_map<glm::vec3, uint32_t> groupCountsByVertexPosition;
+	        if (isRootPass)
+	        {
+	            MeshletGroupInternal rootGroup;
+	            rootGroup.m_meshletIndices = currentLevelMeshletIndices;
+	            meshletGroups.push_back(rootGroup);
+	        }
+	        else
+	        {
+	            computeMeshletGroups(meshletGroups, groupCountsByVertexPosition, currentLevelMeshletIndices, TARGET_GROUP_SIZE);
+	        }
 
-            uint32_t currentSize = static_cast<uint32_t>(m_meshlets.size());
+    		Wolf::Debug::sendInfo("Computed " + std::to_string(meshletGroups.size()) + " groups");
 
-            for (uint32_t idx = previousSize; idx < currentSize; ++idx)
-            {
-                nextLevelMeshletIndices.push_back(idx);
-            }
-        }
+		    {
+		    	Wolf::Timer timer("Compute meshlets for groups (" + std::to_string(meshletGroups.size()) + " groups)");
 
-        if (isRootPass)
-        {
-            break;
-        }
+				std::vector<uint32_t> nextLevelMeshletIndices;
+		        for (const MeshletGroupInternal& group : meshletGroups)
+		        {
+		            uint32_t previousSize = static_cast<uint32_t>(m_meshlets.size());
 
-    	if (nextLevelMeshletIndices.size() == currentLevelMeshletIndices.size())
-    	{
-    		// TODO: ideally we should re-do simplification for this level as root pass (to also simplify edges)
-    		Wolf::Debug::sendInfo("Computed can't reduce more");
-    		break;
-    	}
+		            std::vector<uint32_t> createdMeshletIndices;
+		            Wolf::BoundingSphere groupSphere = computeMeshletsForGroup(group, groupCountsByVertexPosition, createdMeshletIndices, isRootPass);
 
-        currentLevelMeshletIndices = std::move(nextLevelMeshletIndices);
-        Wolf::Debug::sendInfo("Computed " + std::to_string(currentLevelMeshletIndices.size()) + " meshlets");
+        			MeshletGroup& meshletGroup = m_meshletGroups.emplace_back();
+        			meshletGroup.m_boundingSphere = groupSphere;
+        			meshletGroup.m_childrenMeshletIndices.fill(-1);
+        			meshletGroup.m_hierarchyLevel = hierarchyLevel;
 
-    	hierarchyLevel++;
-    }
+        			if (group.m_meshletIndices.size() > meshletGroup.m_childrenMeshletIndices.size())
+        			{
+        				Wolf::Debug::sendCriticalError("Too much children meshlets");
+        			}
+        			for (size_t j = 0; j < group.m_meshletIndices.size(); ++j)
+        			{
+        				meshletGroup.m_childrenMeshletIndices[j] = group.m_meshletIndices[j];
+        			}
 
-    Wolf::Debug::sendInfo("Meshlet hierarchy complete. Total nodes: " + std::to_string(m_meshlets.size()));
+        			for (uint32_t childMeshletIdx : group.m_meshletIndices)
+        			{
+        				Meshlet& childMeshlet = m_meshlets[childMeshletIdx];
+						childMeshlet.m_groupIdAsChild = static_cast<uint32_t>(m_meshletGroups.size()) - 1;
+        			}
+        			for (uint32_t createdMeshletIdx : createdMeshletIndices)
+        			{
+        				Meshlet& parentMeshlet = m_meshlets[createdMeshletIdx];
+						parentMeshlet.m_groupIdAsParent = static_cast<uint32_t>(m_meshletGroups.size()) - 1;
+        			}
+
+		            uint32_t currentSize = static_cast<uint32_t>(m_meshlets.size());
+
+		            for (uint32_t idx = previousSize; idx < currentSize; ++idx)
+		            {
+		                nextLevelMeshletIndices.push_back(idx);
+		            }
+		        }
+
+		        if (isRootPass)
+		        {
+		            break;
+		        }
+
+    			if (nextLevelMeshletIndices.size() == currentLevelMeshletIndices.size())
+    			{
+    				// TODO: ideally we should re-do simplification for this level as root pass (to also simplify edges)
+    				Wolf::Debug::sendInfo("Computed can't reduce more");
+    				break;
+    			}
+
+		        currentLevelMeshletIndices = std::move(nextLevelMeshletIndices);
+		        Wolf::Debug::sendInfo("Computed " + std::to_string(currentLevelMeshletIndices.size()) + " meshlets");
+		    }
+
+    		hierarchyLevel++;
+	    }
+
+		Wolf::Debug::sendInfo("Meshlet hierarchy complete. Total nodes: " + std::to_string(m_meshlets.size()));
+	}
 
 	buildClusters(hierarchyLevel);
 }
@@ -866,6 +938,8 @@ void MeshFormatter::computeMeshlets(const std::vector<Vertex3D>& vertices, const
 
 void MeshFormatter::buildClusters(int32_t hierarchyLevel)
 {
+	Wolf::Timer buildClustersTimer("Building clusters");
+
 	m_clusters.clear();
 
 	std::vector<bool> visitedGroups(m_meshletGroups.size(), false);
@@ -900,7 +974,7 @@ void MeshFormatter::buildClusters(int32_t hierarchyLevel)
 
 	static constexpr uint32_t GROUP_COUNT_PER_CLUSTER = 256;
 
-	auto findNearestGroup = [this, &currentLevelGroups, &visitedGroups](const Cluster& cluster)
+	auto findNearestGroup = [this, &currentLevelGroups, &visitedGroups](const glm::vec3& centroid)
 	{
 		uint32_t nearestGroupIdx = -1;
 		float nearestGroupAverageDistance = 10'000'000.0f;
@@ -908,17 +982,11 @@ void MeshFormatter::buildClusters(int32_t hierarchyLevel)
 		{
 			if (visitedGroups[groupIdx]) continue;
 
-			float sumDistance = 0.0f;
-			for (uint32_t groupInCluster : cluster.m_globalMeshletGroupIndices)
-			{
-				sumDistance += glm::distance(m_meshletGroups[groupInCluster].m_boundingSphere.getCenter(), m_meshletGroups[groupIdx].m_boundingSphere.getCenter());
-			}
-			sumDistance /= static_cast<float>(cluster.m_globalMeshletGroupIndices.size());
-
-			if (sumDistance < nearestGroupAverageDistance)
+			float distance = glm::distance(centroid, m_meshletGroups[groupIdx].m_boundingSphere.getCenter());
+			if (distance < nearestGroupAverageDistance)
 			{
 				nearestGroupIdx = groupIdx;
-				nearestGroupAverageDistance = sumDistance;
+				nearestGroupAverageDistance = distance;
 			}
 		}
 
@@ -935,12 +1003,21 @@ void MeshFormatter::buildClusters(int32_t hierarchyLevel)
 			Cluster& cluster = m_clusters.emplace_back();
 			cluster.m_globalMeshletGroupIndices.emplace_back(groupIdx);
 
-			uint32_t nearestGroupIdx = findNearestGroup(cluster);
-			while (cluster.m_globalMeshletGroupIndices.size() < GROUP_COUNT_PER_CLUSTER && nearestGroupIdx != -1)
+			glm::vec3 centroid = m_meshletGroups[groupIdx].m_boundingSphere.getCenter();
+
+			while (cluster.m_globalMeshletGroupIndices.size() < GROUP_COUNT_PER_CLUSTER)
 			{
+				uint32_t nearestGroupIdx = findNearestGroup(centroid);
+				if (nearestGroupIdx == -1)
+					break;
+
 				cluster.m_globalMeshletGroupIndices.emplace_back(nearestGroupIdx);
 				visitedGroups[nearestGroupIdx] = true;
-				nearestGroupIdx = findNearestGroup(cluster);
+
+				// Incremental centroid update: C_new = (C_old * (n - 1) + p_new) / n
+				const float count = static_cast<float>(cluster.m_globalMeshletGroupIndices.size());
+				const glm::vec3& newCenter = m_meshletGroups[nearestGroupIdx].m_boundingSphere.getCenter();
+				centroid = (centroid * (count - 1.0f) + newCenter) / count;
 			}
 		}
 
@@ -1052,60 +1129,29 @@ void MeshFormatter::buildClusters(int32_t hierarchyLevel)
 			meshlet.m_groupIdAsChild = packGroupId(meshlet.m_groupIdAsChild);
 		}
 	}
+
+	for (Cluster& cluster : m_clusters)
+	{
+		Wolf::BoundingSphere clusterBoundingSphere(glm::vec3(0.0f), 0.0f);
+		for (MeshletGroup& group : cluster.m_meshletGroups)
+		{
+			clusterBoundingSphere = mergeBoundingSpheres(clusterBoundingSphere, group.m_boundingSphere);
+		}
+		cluster.m_boundingSphere = clusterBoundingSphere;
+	}
 }
 
-void MeshFormatter::readClusters(uint32_t clusterCount, bool readMeshData)
+void MeshFormatter::readClusters(uint32_t clusterCount, bool readClusterData, bool readMeshData)
 {
 	m_clusters.clear();
 
 	m_clusters.resize(clusterCount);
-	std::filesystem::path clustersFolder = std::filesystem::path(m_cacheFolder) / "clusters";
 	for (uint32_t clusterIdx = 0; clusterIdx < m_clusters.size(); ++clusterIdx)
 	{
-		std::filesystem::path clusterFolder = clustersFolder / ("cluster" + std::to_string(clusterIdx));
-		std::filesystem::path clusterFilepath = clusterFolder / "cluster.bin";
-		std::ifstream clusterCacheFile(clusterFilepath, std::ios::in | std::ios::binary);
-		if (!clusterCacheFile.is_open())
+		if (readClusterData || clusterIdx == 0)
 		{
-			Wolf::Debug::sendCriticalError("Can't open cluster cache file for reading");
-		}
-
-		Cluster& cluster = m_clusters[clusterIdx];
-		uint32_t meshletCount = 0;
-		clusterCacheFile.read(reinterpret_cast<char*>(&meshletCount), sizeof(meshletCount));
-		cluster.m_meshlets.resize(meshletCount);
-		for (uint32_t meshletIdx = 0; meshletIdx < meshletCount; ++meshletIdx)
-		{
-			readMeshlet(clusterCacheFile, cluster.m_meshlets[meshletIdx]);
-
-			if (readMeshData || clusterIdx == 0)
-			{
-				std::filesystem::path meshletFilepath = clusterFolder / ("meshlet" + std::to_string(meshletIdx) + ".bin");
-				std::ifstream meshletCacheFile(meshletFilepath, std::ios::in | std::ios::binary);
-				if (!meshletCacheFile.is_open())
-				{
-					Wolf::Debug::sendCriticalError("Can't open meshlet cache file for reading");
-				}
-				CacheHelper::readVector(meshletCacheFile, cluster.m_meshlets[meshletIdx].m_staticVertices);
-				CacheHelper::readVector(meshletCacheFile, cluster.m_meshlets[meshletIdx].m_indices);
-				if (!meshletCacheFile)
-				{
-					Wolf::Debug::sendCriticalError("Failed to read meshlet cache file");
-				}
-			}
-		}
-
-		uint32_t meshletGroupCount = 0;
-		clusterCacheFile.read(reinterpret_cast<char*>(&meshletGroupCount), sizeof(meshletGroupCount));
-		cluster.m_meshletGroups.resize(meshletGroupCount);
-		for (MeshletGroup& meshletGroup : cluster.m_meshletGroups)
-		{
-			readMeshletGroup(clusterCacheFile, meshletGroup);
-		}
-
-		if (!clusterCacheFile)
-		{
-			Wolf::Debug::sendCriticalError("Failed to read cluster cache");
+			Cluster& cluster = m_clusters[clusterIdx];
+			readCluster(cluster, clusterIdx, m_cacheFolder, readMeshData);
 		}
 	}
 }
@@ -1287,112 +1333,258 @@ void MeshFormatter::readBoneFromCache(AnimationData::Bone& bone, std::ifstream& 
 	}
 }
 
-std::vector<MeshFormatter::MeshletGroupInternal> MeshFormatter::computeMeshletGroups(const std::vector<uint32_t>& meshlets, uint32_t targetGroupSize)
+void MeshFormatter::groupMeshletsWithMetis(std::vector<MeshletGroupInternal>& outGroups, const std::vector<uint32_t>& candidateMeshletIndices, uint32_t targetGroupSize, float tolerance) const
 {
-	uint32_t meshletCount = static_cast<uint32_t>(meshlets.size());
-	if (meshletCount == 0)
+    if (candidateMeshletIndices.empty())
+    {
+    	Wolf::Debug::sendCriticalError("No meshlet input");
+        return;
+    }
+	if (targetGroupSize == 0)
 	{
-	    Wolf::Debug::sendCriticalError("There's no meshlet to group");
-	}
-	uint32_t firstMeshlet = meshlets.front();
-
-	auto positionHash = [](const Vertex3D& v) -> uint64_t
-	{
-	    int32_t x = static_cast<int32_t>(std::round(v.pos[0] * 1000.0f));
-	    int32_t y = static_cast<int32_t>(std::round(v.pos[1] * 1000.0f));
-	    int32_t z = static_cast<int32_t>(std::round(v.pos[2] * 1000.0f));
-
-	    uint64_t h = 14695981039346656037ULL;
-	    h = (h ^ x) * 1099511628211ULL;
-	    h = (h ^ y) * 1099511628211ULL;
-	    h = (h ^ z) * 1099511628211ULL;
-	    return h;
-	};
-
-	std::unordered_map<uint64_t, std::vector<uint32_t>> vertexToMeshlets;
-	for (uint32_t i = 0; i < meshletCount; ++i)
-	{
-	    for (const Vertex3D& vertex : m_meshlets[meshlets[i]].m_staticVertices)
-	    {
-	        uint64_t hashKey = positionHash(vertex);
-
-	        std::vector<uint32_t>& list = vertexToMeshlets[hashKey];
-	        if (list.empty() || list.back() != i)
-	        {
-	            list.push_back(i);
-	        }
-	    }
+		Wolf::Debug::sendCriticalError("Invalid target group size");
+		return;
 	}
 
-	std::vector<std::unordered_map<uint32_t /* meshlet idx */, uint32_t /* shared vertex count */>> adjacency(meshletCount);
-	for (const std::vector<uint32_t>& containingMeshlets : vertexToMeshlets | std::views::values)
+    idx_t meshletCount = static_cast<idx_t>(candidateMeshletIndices.size());
+
+    if (meshletCount <= static_cast<idx_t>(targetGroupSize))
+    {
+        MeshletGroupInternal singleGroup;
+        singleGroup.m_meshletIndices = candidateMeshletIndices;
+        outGroups.push_back(std::move(singleGroup));
+        return;
+    }
+
+	constexpr uint32_t MACRO_CLUSTER_SIZE = 128;
+	if (meshletCount > MACRO_CLUSTER_SIZE * 2 && targetGroupSize < MACRO_CLUSTER_SIZE)
 	{
-	    for (size_t i = 0; i < containingMeshlets.size(); ++i)
-	    {
-	        for (size_t j = i + 1; j < containingMeshlets.size(); ++j)
-	        {
-	            uint32_t mA = containingMeshlets[i];
-	            uint32_t mB = containingMeshlets[j];
+		std::vector<MeshletGroupInternal> macroClusters;
+		groupMeshletsWithMetis(macroClusters, candidateMeshletIndices, MACRO_CLUSTER_SIZE);
 
-	            adjacency[mA][mB]++;
-	            adjacency[mB][mA]++;
-	        }
-	    }
-	}
-
-	std::vector<bool> addedToAGroup(meshletCount, false);
-	std::vector<MeshletGroupInternal> groups;
-
-	for (uint32_t i = 0; i < meshletCount; ++i)
-	{
-	    if (addedToAGroup[i])
-	    {
-	        continue;
-	    }
-
-	    MeshletGroupInternal group;
-	    group.m_meshletIndices.push_back(i);
-	    addedToAGroup[i] = true;
-
-	    while (group.m_meshletIndices.size() < targetGroupSize)
-	    {
-	        uint32_t bestCandidateIdx = -1;
-	        uint32_t maxSharedVertices = 0;
-
-	        for (uint32_t memberIdx : group.m_meshletIndices)
-	        {
-	            for (const auto& [neighborIdx, sharedCount] : adjacency[memberIdx])
-	            {
-	                if (!addedToAGroup[neighborIdx] && sharedCount > maxSharedVertices)
-	                {
-	                    maxSharedVertices = sharedCount;
-	                    bestCandidateIdx = neighborIdx;
-	                }
-	            }
-	        }
-
-	        if (bestCandidateIdx != -1)
-	        {
-	            group.m_meshletIndices.push_back(bestCandidateIdx);
-	            addedToAGroup[bestCandidateIdx] = true;
-	        }
-	        else
-	        {
-	            break;
-	        }
-	    }
-
-		for (uint32_t& meshletIdx : group.m_meshletIndices)
+		for (const MeshletGroupInternal& macro : macroClusters)
 		{
-			meshletIdx += firstMeshlet;
+			std::vector<MeshletGroupInternal> subGroups;
+			groupMeshletsWithMetis(subGroups, macro.m_meshletIndices, targetGroupSize);
+			outGroups.append_range(std::move(subGroups));
 		}
-	    groups.push_back(group);
+		return;
 	}
 
-	return groups;
+    std::unordered_map<glm::vec3, std::vector<idx_t>> posToLocalMeshlets;
+    posToLocalMeshlets.reserve(static_cast<size_t>(meshletCount) * 32);
+
+    for (idx_t localId = 0; localId < meshletCount; ++localId)
+    {
+        const Meshlet& meshlet = m_meshlets[candidateMeshletIndices[localId]];
+
+        // Deduplicate positions within the same meshlet first
+        std::vector<glm::vec3> meshletPositions;
+        meshletPositions.reserve(meshlet.m_staticVertices.size());
+
+        for (uint8_t idx : meshlet.m_indices)
+        {
+            const glm::vec3& p = meshlet.m_staticVertices[idx].pos;
+            meshletPositions.emplace_back(p.x, p.y, p.z);
+        }
+
+        std::ranges::sort(meshletPositions,
+        	[](const glm::vec3& a, const glm::vec3& b)
+        	{
+				if (a.x != b.x) return a.x < b.x;
+				if (a.y != b.y) return a.y < b.y;
+				return a.z < b.z;
+			});
+        meshletPositions.erase(std::ranges::unique(meshletPositions).begin(), meshletPositions.end());
+
+        for (const glm::vec3& key : meshletPositions)
+        {
+            posToLocalMeshlets[key].push_back(localId);
+        }
+    }
+
+    // adjacency map: neighborLocalId -> shared vertex count
+    std::vector<std::unordered_map<idx_t, idx_t>> adjMap(static_cast<size_t>(meshletCount));
+    for (const auto& owners : posToLocalMeshlets | std::views::values)
+    {
+    	if (owners.empty())
+    	{
+    		Wolf::Debug::sendCriticalError("Owners list shouldn't be empty");
+    	}
+        if (owners.size() == 1)
+        {
+            continue;
+        }
+
+        for (size_t i = 0; i < owners.size(); ++i)
+        {
+            for (size_t j = i + 1; j < owners.size(); ++j)
+            {
+                const idx_t u = owners[i];
+                const idx_t v = owners[j];
+                adjMap[u][v]++;
+                adjMap[v][u]++;
+            }
+        }
+    }
+
+    // Convert adjacency map to METIS CSR arrays (xadj, adjncy, adjwgt)
+    std::vector<idx_t> xadj(meshletCount + 1, 0); // offsets of meshlets in adjncy and adjwgt
+    std::vector<idx_t> adjncy; // meshlet local idx
+    std::vector<idx_t> adjwgt; // weight
+
+    for (idx_t u = 0; u < meshletCount; ++u)
+    {
+        const std::unordered_map<idx_t, idx_t>& neighbors = adjMap[static_cast<size_t>(u)];
+        xadj[u + 1] = xadj[u] + static_cast<idx_t>(neighbors.size());
+
+        for (const auto& [v, weight] : neighbors)
+        {
+            adjncy.push_back(v);
+            adjwgt.push_back(weight);
+        }
+    }
+
+    // Configure METIS partitioning
+    idx_t ncon = 1; // 1 balancing constraint
+    idx_t nparts = static_cast<idx_t>((meshletCount + targetGroupSize - 1) / targetGroupSize);
+	nparts += nparts * 0.15f; // adding 15% storage to avoid having exceeding groups
+
+    idx_t objval = 0;
+    std::vector<idx_t> part(static_cast<size_t>(meshletCount), 0);
+
+    idx_t options[METIS_NOPTIONS];
+    METIS_SetDefaultOptions(options);
+    options[METIS_OPTION_NUMBERING] = 0; // 0-based C/C++ indexing
+    options[METIS_OPTION_CONTIG] = 0; // Allow non-contiguous partitions
+
+    // Small imbalance tolerance (1%) to keep group sizes close to targetGroupSize
+    real_t ubvec[1] = { tolerance };
+
+    int status = METIS_OK;
+    if (adjncy.empty()) // Disconnected/isolated meshlets
+    {
+        for (idx_t i = 0; i < meshletCount; ++i)
+        {
+            part[static_cast<size_t>(i)] = i % nparts;
+        }
+    }
+    else if (nparts <= 8)
+    {
+        status = METIS_PartGraphRecursive(
+            &meshletCount,
+            &ncon,
+            xadj.data(),
+            adjncy.data(),
+            nullptr,       // vwgt (uniform node weights)
+            nullptr,       // vsize
+            adjwgt.data(), // edge weights = shared vertex count
+            &nparts,
+            nullptr,       // tpwgts (equal partition sizes)
+            ubvec,
+            options,
+            &objval,
+            part.data());
+    }
+    else
+    {
+        status = METIS_PartGraphKway(
+            &meshletCount,
+            &ncon,
+            xadj.data(),
+            adjncy.data(),
+            nullptr,
+            nullptr,
+            adjwgt.data(),
+            &nparts,
+            nullptr,
+            ubvec,
+            options,
+            &objval,
+            part.data());
+    }
+
+    if (status != METIS_OK)
+    {
+        Wolf::Debug::sendCriticalError("METIS failed to partition meshlets");
+    }
+
+    // Collect partitioned meshlet indices into MeshletGroupInternal entries
+	std::vector<MeshletGroupInternal> rawGroups(static_cast<size_t>(nparts));
+	for (uint32_t localId = 0; localId < meshletCount; ++localId)
+	{
+		const idx_t p = part[localId];
+		rawGroups[static_cast<size_t>(p)].m_meshletIndices.push_back(candidateMeshletIndices[localId]);
+	}
+
+	for (MeshletGroupInternal& group : rawGroups)
+	{
+		if (!group.m_meshletIndices.empty())
+		{
+			outGroups.push_back(std::move(group));
+		}
+	}
 }
 
-Wolf::BoundingSphere MeshFormatter::computeMeshletsForGroup(const MeshletGroupInternal& group, std::vector<uint32_t>& outMeshletIndices, bool isRootGroup)
+void MeshFormatter::computeMeshletGroups(std::vector<MeshletGroupInternal>& outMeshletGroups, std::unordered_map<glm::vec3, uint32_t>& outGroupCountsByVertexPosition, const std::vector<uint32_t>& meshlets, uint32_t targetGroupSize)
+{
+	Wolf::Timer timer("Compute meshlet groups (" + std::to_string(meshlets.size()) + " meshlets)");
+
+	outGroupCountsByVertexPosition.clear();
+	groupMeshletsWithMetis(outMeshletGroups, meshlets, targetGroupSize);
+
+	uint32_t groupCount = outMeshletGroups.size();
+	uint32_t groupCountExceeding = 0;
+	for (uint32_t i = 0; i < groupCount; ++i)
+	{
+		MeshletGroupInternal& group = outMeshletGroups[i];
+
+		const std::vector<uint32_t>& meshletIndices = group.m_meshletIndices;
+		if (meshletIndices.size() > targetGroupSize)
+		{
+			groupCountExceeding++;
+
+			if (meshletIndices.size() > 2 * targetGroupSize)
+			{
+				Wolf::Debug::sendCriticalError("Unhandled");
+			}
+
+			MeshletGroupInternal splitGroup;
+			for (uint32_t meshletIndicesIdx = targetGroupSize; meshletIndicesIdx < meshletIndices.size(); ++meshletIndicesIdx)
+			{
+				splitGroup.m_meshletIndices.push_back(meshletIndices[meshletIndicesIdx]);
+			}
+			outMeshletGroups.push_back(std::move(splitGroup));
+
+			outMeshletGroups[i].m_meshletIndices.resize(targetGroupSize);
+		}
+	}
+
+	if (groupCountExceeding > 0)
+	{
+		Wolf::Debug::sendInfo(std::to_string(groupCountExceeding) + " group exceeds target size");
+	}
+
+	for (const MeshletGroupInternal& group : outMeshletGroups)
+	{
+		std::unordered_set<glm::vec3> groupVerticesPosition;
+		for (uint32_t meshletIdx : group.m_meshletIndices)
+		{
+			const Meshlet& meshlet = m_meshlets[meshletIdx];
+			for (uint8_t index : meshlet.m_indices)
+			{
+				groupVerticesPosition.insert(meshlet.m_staticVertices[index].pos);
+			}
+		}
+
+		for (const glm::vec3& pos : groupVerticesPosition)
+		{
+			outGroupCountsByVertexPosition[pos]++;
+		}
+	}
+}
+
+Wolf::BoundingSphere MeshFormatter::computeMeshletsForGroup(const MeshletGroupInternal& group, const std::unordered_map<glm::vec3, uint32_t>& groupCountsByVertexPosition, std::vector<uint32_t>& outMeshletIndices, bool isRootGroup)
 {
 	if (group.m_meshletIndices.empty())
     {
@@ -1407,6 +1599,7 @@ Wolf::BoundingSphere MeshFormatter::computeMeshletsForGroup(const MeshletGroupIn
 
     std::vector<Vertex3D> mergedVertices;
     std::vector<uint32_t> mergedIndices;
+	std::vector<unsigned char> vertexLocks;
 
 	std::unordered_map<Vertex3D, uint32_t> vertexRemap;
 	for (uint32_t meshletIdx : group.m_meshletIndices)
@@ -1417,7 +1610,7 @@ Wolf::BoundingSphere MeshFormatter::computeMeshletsForGroup(const MeshletGroupIn
 		{
 			const Vertex3D& v = childMeshlet.m_staticVertices[index];
 
-			// Deduplicate using Vertex3D hash, same position vertices will be merge by meshoptimizer simplification
+			// Deduplicate using Vertex3D hash, same position vertices will be merged by meshoptimizer simplification
 			if (auto it = vertexRemap.find(v); it != vertexRemap.end())
 			{
 				mergedIndices.push_back(it->second);
@@ -1428,6 +1621,9 @@ Wolf::BoundingSphere MeshFormatter::computeMeshletsForGroup(const MeshletGroupIn
 				mergedVertices.push_back(v);
 				vertexRemap[v] = newIdx;
 				mergedIndices.push_back(newIdx);
+
+				if (!groupCountsByVertexPosition.empty())
+					vertexLocks.push_back(groupCountsByVertexPosition.at(v.pos) > 1 ? meshopt_SimplifyVertex_Lock : 0);
 			}
 		}
 	}
@@ -1436,6 +1632,10 @@ Wolf::BoundingSphere MeshFormatter::computeMeshletsForGroup(const MeshletGroupIn
     {
     	Wolf::Debug::sendCriticalError("No index");
     }
+	if (!vertexLocks.empty() && vertexLocks.size() != mergedVertices.size())
+	{
+		Wolf::Debug::sendCriticalError("Vertex lock size mismatch");
+	}
 
 	glm::vec3 minPos(1'000'000.f);
 	glm::vec3 maxPos(-1'000'000.f);
@@ -1467,17 +1667,11 @@ Wolf::BoundingSphere MeshFormatter::computeMeshletsForGroup(const MeshletGroupIn
 
     std::vector<uint32_t> simplifiedIndices(mergedIndices.size());
     float targetError = 1.0f;
-	unsigned int options = 0;
-	if (!isRootGroup)
-	{
-		options = meshopt_SimplifyLockBorder;
-	}
+	unsigned int options = meshopt_SimplifyErrorAbsolute;
 	float simplificationError = 0.0f;
 
-	constexpr float attributeWeights[] = { 1.0f, 1.0f };
-	const float* vertexAttributes = reinterpret_cast<const float*>(
-		reinterpret_cast<const char*>(mergedVertices.data()) + offsetof(Vertex3D, texCoord)
-	);
+	constexpr float attributeWeights[] = { 0.1f, 0.1f };
+	const float* vertexAttributes = reinterpret_cast<const float*>(reinterpret_cast<const char*>(mergedVertices.data()) + offsetof(Vertex3D, texCoord));
 
     size_t newIndexCount = meshopt_simplifyWithAttributes(
         simplifiedIndices.data(),
@@ -1490,6 +1684,7 @@ Wolf::BoundingSphere MeshFormatter::computeMeshletsForGroup(const MeshletGroupIn
         sizeof(Vertex3D),
         attributeWeights,
         2,
+        vertexLocks.empty() ? nullptr : vertexLocks.data(),
         targetIndexCount,
         targetError,
         options,
@@ -1497,10 +1692,16 @@ Wolf::BoundingSphere MeshFormatter::computeMeshletsForGroup(const MeshletGroupIn
 
     simplifiedIndices.resize(newIndexCount);
 
-	Wolf::Debug::sendInfo("Simplified " + std::to_string(mergedIndices.size()) + " into " + std::to_string(simplifiedIndices.size()) + " indices. Target index count: " +
-		std::to_string(targetIndexCount) + ". Simplification error: " + std::to_string(simplificationError) + ". Max child error: " + std::to_string(maxChildError));
+	//Wolf::Debug::sendInfo("Simplified " + std::to_string(mergedIndices.size()) + " into " + std::to_string(simplifiedIndices.size()) + " indices. Target index count: " +
+	//	std::to_string(targetIndexCount) + ". Simplification error: " + std::to_string(simplificationError) + ". Max child error: " + std::to_string(maxChildError));
 
-	if (computeMeshletCount(mergedVertices, simplifiedIndices) > 4)
+	if (newIndexCount < 3)
+	{
+		simplifiedIndices = mergedIndices;
+	}
+
+	uint32_t newMeshletCountForGroup = computeMeshletCount(mergedVertices, simplifiedIndices);
+	if (newMeshletCountForGroup > 4)
 	{
 		Wolf::Debug::sendInfo("Performing sloppy simplication");
 
@@ -1517,8 +1718,8 @@ Wolf::BoundingSphere MeshFormatter::computeMeshletsForGroup(const MeshletGroupIn
 
 		simplifiedIndices.resize(newIndexCount);
 
-		Wolf::Debug::sendInfo("Simplified " + std::to_string(mergedIndices.size()) + " into " + std::to_string(simplifiedIndices.size()) + " indices. Target index count: " +
-			std::to_string(targetIndexCount) + ". Simplification error: " + std::to_string(simplificationError) + ". Max child error: " + std::to_string(maxChildError));
+		//Wolf::Debug::sendInfo("Simplified " + std::to_string(mergedIndices.size()) + " into " + std::to_string(simplifiedIndices.size()) + " indices. Target index count: " +
+		//	std::to_string(targetIndexCount) + ". Simplification error: " + std::to_string(simplificationError) + ". Max child error: " + std::to_string(maxChildError));
 	}
 
 	float parentNodeLodError = maxChildError + simplificationError;

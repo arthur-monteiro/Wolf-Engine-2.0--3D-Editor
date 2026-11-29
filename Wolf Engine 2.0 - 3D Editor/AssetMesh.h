@@ -36,6 +36,7 @@ public:
 	void unloadLOD(uint32_t lodIdx, uint32_t lodType);
 
 	void loadMeshlet(uint32_t clusterIdx, uint32_t meshletIdx);
+	void loadCluster(uint32_t clusterIdx);
 
 	uint32_t getDefaultSimplifiedLODCount() const { return m_defaultSimplifiedMeshes.size(); }
 	uint32_t getSloppySimplifiedLODCount() const { return m_sloppySimplifiedMeshes.size(); }
@@ -114,6 +115,9 @@ private:
 	void requestThumbnailReload(const glm::mat4& viewMatrix);
 	void ensureBLASIsLoaded(uint32_t lod, uint32_t lodType);
 	void buildBLAS(uint32_t lod, uint32_t lodType, const std::string& filename);
+	void registerCluster(const MeshFormatter::Cluster& inputCluster, Wolf::ResourceUniqueOwner<Cluster>& outputCluster, Wolf::NullableResourceNonOwner<MeshFormatter> meshFormatter);
+
+	VkBufferUsageFlags computeMeshAdditionalFlags();
 
 	Wolf::ResourceUniqueOwner<MeshAssetEditor> m_meshAssetEditor;
 

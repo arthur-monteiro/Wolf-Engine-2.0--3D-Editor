@@ -11,7 +11,7 @@ file(GLOB SRC
 set(FETCHCONTENT_BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/dependencies")
 FetchContent_Declare(WolfEngineContent
         GIT_REPOSITORY https://github.com/arthur-monteiro/WolfEngine-2.0
-        GIT_TAG e16caf34c6c29e7ef6c725b854a5aac0297d9470
+        GIT_TAG 71644ee2f9045136e6d9992e05320f63f5a85313
         SOURCE_SUBDIR "__skip_subdirectory__")
 FetchContent_MakeAvailable(WolfEngineContent)
 
@@ -50,6 +50,7 @@ include_directories("GifEncoder/egif")
 include_directories("ThirdParty/tiny_gltf")
 include_directories("ThirdParty/sol")
 include_directories("ThirdParty/curl/include")
+include_directories("ThirdParty/METIS/include")
 
 link_directories("dependencies/wolfenginecontent-src/x64/Debug/lib")
 link_directories("dependencies/wolfenginecontent-src/ThirdParty/vulkan/Lib")
@@ -91,6 +92,7 @@ target_compile_definitions(WolfEngine_3DEditor PUBLIC WOLF_VULKAN)
 target_compile_definitions(WolfEngine_3DEditor PUBLIC MATERIAL_DEBUG)
 target_compile_definitions(WolfEngine_3DEditor PUBLIC TRACY_ENABLE)
 target_compile_definitions(WolfEngine_3DEditor PUBLIC TRACY_ON_DEMAND)
+target_compile_definitions(WolfEngine_3DEditor PRIVATE IDXTYPEWIDTH=32 REALTYPEWIDTH=32)
 
 if (RESOURCE_TRACKING OR RESOURCE_DEBUG)
     target_compile_definitions(
@@ -115,10 +117,12 @@ if(WIN32)
     target_link_libraries(WolfEngine_3DEditor PRIVATE GifEncoder.lib)
     target_link_libraries(WolfEngine_3DEditor PRIVATE lua_static)
     target_link_libraries(WolfEngine_3DEditor PRIVATE CURL::libcurl)
+    target_link_libraries(WolfEngine_3DEditor PRIVATE metis)
 elseif(UNIX AND NOT APPLE)
     set(WOLF_LIB_PATH "${CMAKE_CURRENT_SOURCE_DIR}/dependencies/wolfenginecontent-src/x64/Debug/lib")
     set(ULTRALIGHT_LIB_PATH "${CMAKE_CURRENT_SOURCE_DIR}/dependencies/wolfenginecontent-src/ThirdParty/UltraLight/linux/bin")
     set(MESHOPTIMIZER_LIB_PATH "${CMAKE_CURRENT_SOURCE_DIR}/dependencies/wolfenginecontent-src/ThirdParty/meshoptimizer/lib")
+    set(METIS_LIB "${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/METIS/lib")
 
     target_link_libraries(WolfEngine_3DEditor PRIVATE
             ${WOLF_LIB_PATH}/libWolfEngine.a
@@ -132,6 +136,7 @@ elseif(UNIX AND NOT APPLE)
 
             ${CMAKE_CURRENT_SOURCE_DIR}/x64/Debug/lib/libGifEncoder.a
             ${MESHOPTIMIZER_LIB_PATH}/libmeshoptimizer.a
+            ${METIS_LIB}/libmetis.so
             lua_static
             CURL::libcurl
 

@@ -432,36 +432,48 @@ ultralight::JSValue SystemManager::getVRAMRequestedJSCallback(const ultralight::
 
 ultralight::JSValue SystemManager::getUniqueTriangleRegisteredCountJSCallback(const ultralight::JSObject& thisObject, const ultralight::JSArgs& args)
 {
+	if (!m_wolfInstance) return "";
+
 	const std::string triangleCountStr = std::to_string(m_wolfInstance->getInstanceMeshRenderer()->getUniqueTriangleRegisteredCount());
 	return { triangleCountStr.c_str() };
 }
 
 ultralight::JSValue SystemManager::getTotalTriangleRegisteredCountJSCallback(const ultralight::JSObject& thisObject, const ultralight::JSArgs& args)
 {
+	if (!m_wolfInstance) return "";
+
 	const std::string triangleCountStr = std::to_string(m_wolfInstance->getInstanceMeshRenderer()->getTotalTriangleRegisteredCount());
 	return { triangleCountStr.c_str() };
 }
 
 ultralight::JSValue SystemManager::getTotalInstanceRenderedCountJSCallback(const ultralight::JSObject& thisObject, const ultralight::JSArgs& args)
 {
+	if (!m_wolfInstance) return "";
+
 	const std::string instanceCountStr = std::to_string(m_wolfInstance->getInstanceMeshRenderer()->getInstanceRenderedCount());
 	return { instanceCountStr.c_str() };
 }
 
 ultralight::JSValue SystemManager::getTotalTriangleRenderedCountJSCallback(const ultralight::JSObject& thisObject, const ultralight::JSArgs& args)
 {
+	if (!m_wolfInstance) return "";
+
 	const std::string triangleCountStr = std::to_string(m_wolfInstance->getInstanceMeshRenderer()->getTriangleRenderedCount());
 	return { triangleCountStr.c_str() };
 }
 
 ultralight::JSValue SystemManager::getMeshletRegisteredCountJSCallback(const ultralight::JSObject& thisObject, const ultralight::JSArgs& args)
 {
+	if (!m_wolfInstance) return "";
+
 	const std::string countStr = std::to_string(m_wolfInstance->getInstanceMeshRenderer()->getCurrentMeshletCount());
 	return { countStr.c_str() };
 }
 
 ultralight::JSValue SystemManager::getTotalMeshletRenderedCountJSCallback(const ultralight::JSObject& thisObject, const ultralight::JSArgs& args)
 {
+	if (!m_wolfInstance) return "";
+
 	const std::string drawCountStr = std::to_string(m_wolfInstance->getInstanceMeshRenderer()->getMeshletRenderedCount());
 	return { drawCountStr.c_str() };
 }
