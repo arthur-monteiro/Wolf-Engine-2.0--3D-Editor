@@ -1366,7 +1366,7 @@ void MeshFormatter::groupMeshletsWithMetis(std::vector<MeshletGroupInternal>& ou
 		{
 			std::vector<MeshletGroupInternal> subGroups;
 			groupMeshletsWithMetis(subGroups, macro.m_meshletIndices, targetGroupSize);
-			outGroups.append_range(std::move(subGroups));
+			outGroups.insert(outGroups.end(), std::make_move_iterator(subGroups.begin()), std::make_move_iterator(subGroups.end()));
 		}
 		return;
 	}
