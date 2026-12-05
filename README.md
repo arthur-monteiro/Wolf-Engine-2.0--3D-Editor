@@ -32,23 +32,30 @@ enableDebugDraw=1
 enableRayTracing=1
 ```
 
-## Scenes
-
-### Zorah (WIP)
-Loads and display the Zorah scene containing around 1.8 billion unique triangles and 2.1 billion instanced triangles.
-
-<p align="center">
-  <img src="./Screenshots/zorah/combined.png" width="1080"/>
-</p>
-
-
-### [Snowy sponza (WIP)](snowy_sponza_README.md)
-
-<p align="center">
-  <img src="./Screenshots/snowySponza/scene.gif" width="1080"/>
-</p>
-
 ## Features
+
+### GPU-Driven rendering
+A GPU-driven rendering pipeline that offloads culling, LOD selection, and draw submission to the GPU to reduce CPU overhead and draw call bottlenecks. Depending on engine configuration, rendering operates in one of two modes:
+
+#### 1. Instance culling and LOD selection (Indirect Draws)
+Instance visibility and Level-of-Detail (LOD) selection are evaluated directly on the GPU then surviving instances and selected LOD levels are rendered indirectly.
+
+<p align="center">
+  <img src="./Screenshots/sponza_lods.png"  width="1080"/>
+</p>
+
+#### 2. Instance culling and DAG meshlet culling
+- **Instance Culling:** Initial instance-level culling filters out non-visible objects on the GPU.
+- **DAG meshlet culling:** Meshlets are traversed and culled using a Directed Acyclic Graph (DAG) hierarchy. \
+Meshlets are rendered using a mesh shader.
+
+<p align="center">
+  <img src="./Screenshots/sponza_meshlets.png"  width="1080"/>
+</p>
+
+#### Streaming
+- **LOD streaming:** Streams LOD levels based on GPU readback.
+- **Meshlet and cluster streaming:** Streams meshlet payloads and cluster metadata (groups of meshlets containing bounding spheres, screen-space error metrics, ...).
 
 ### Ray traced soft shadows 
 Shadows computed using ray tracing (1 ray per pixel). Left: cascaded shadow mapping (CSM); right: ray tracing
@@ -123,4 +130,20 @@ Textures are divided into mutliple slices to only load what's visible on screen.
 
 <p align="center">
   <img src="./Screenshots/texture_slices_loading.gif"  width="1080"/>
+</p>
+
+## Scenes
+
+### Zorah (WIP)
+Loads and display the Zorah scene containing around 1.8 billion unique triangles and 2.1 billion instanced triangles.
+
+<p align="center">
+  <img src="./Screenshots/zorah/combined.png" width="1080"/>
+</p>
+
+
+### [Snowy sponza (WIP)](snowy_sponza_README.md)
+
+<p align="center">
+  <img src="./Screenshots/snowySponza/scene.gif" width="1080"/>
 </p>
