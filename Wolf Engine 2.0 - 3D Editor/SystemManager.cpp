@@ -1163,7 +1163,10 @@ void SystemManager::updateBeforeFrame()
 	}
 
 	m_debugRenderingManager->clearBeforeFrame();
-	m_meshletStreamingTelemetry->flushToTracy();
+	if (m_meshletStreamingTelemetry)
+	{
+		m_meshletStreamingTelemetry->flushToTracy();
+	}
 
 	if (m_requestRemoveSelectedEntity)
 	{
