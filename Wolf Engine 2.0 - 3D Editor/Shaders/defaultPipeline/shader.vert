@@ -9,7 +9,7 @@ layout(location = 0) out vec3 outViewPos;
 layout(location = 1) out vec2 outTexCoord;
 layout(location = 2) out uint outMaterialIdx;
 layout(location = 3) out mat3 outTBN;
-layout(location = 6) out vec3 outWorldSpaceNormal;
+layout(location = 6) out float outMissingError;
 layout(location = 7) out vec3 outWorldSpacePos;
 layout(location = 8) out uint outEntityId;
 layout(location = 9) out uint outLOD;
@@ -44,7 +44,7 @@ void main()
 	outViewPos = viewPos.xyz;
     outTexCoord = inTexCoord;
 	outMaterialIdx = getMaterialIdx();
-	outWorldSpaceNormal = normalize(inNormal);
+	outMissingError = 0.0;
 	outWorldSpacePos =  (transform * vec4(inPosition, 1.0)).xyz;
 	outEntityId = getCustomData();
 	outLOD = getLOD();

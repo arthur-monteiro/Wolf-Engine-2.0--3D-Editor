@@ -28,7 +28,8 @@ struct GameContext
 		DRAW_ID = 17,
 		TRIANGLES_ID = 18,
 		MESHLET_GROUP = 19,
-		MESHLET_CLUSTER = 20
+		MESHLET_CLUSTER = 20,
+		DEVIATION_IN_PIXEL = 21
 	};
 	DisplayType displayType = DisplayType::ALBEDO;
 

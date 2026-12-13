@@ -352,6 +352,7 @@
 						<option value="trianglesId">Triangle ID</option>
 						<option value="meshletGroup">Meshlet group ID</option>
 						<option value="meshletCluster">Meshlet cluster ID</option>
+						<option value="deviationInPixel">Deviation in pixel</option>
 						<option value="lighting">Lighting</option>
 						<option value="entityIdx">Entity index</option>
 						<option value="rayTracedWorldDebugAlbedo">Ray traced world debug: albedo</option>
@@ -421,10 +422,25 @@
 						Triangle draw count: <span id="triangleDrawCount" class="stat-value">0</span>
 					</div>
 					<div class="performance-stat">
+						Triangle out of screen count: <span id="triangleOutOfScreenCount" class="stat-value">0</span>
+					</div>
+					<div class="performance-stat">
+						Triangle too small count: <span id="totalTriangleTooSmallCount" class="stat-value">0</span>
+					</div>
+					<div class="performance-stat">
 						Meshlet registered count: <span id="meshletRegisteredCount" class="stat-value">N/A</span>
 					</div>
 					<div class="performance-stat">
 						Meshlet draw count: <span id="meshletDrawCount" class="stat-value">N/A</span>
+					</div>
+					<div class="performance-stat">
+						Meshlet too detailed count: <span id="meshletTooDetailedCount" class="stat-value">0</span>
+					</div>
+					<div class="performance-stat">
+						Current max deviation in pixel: <span id="currentMaxDeviationInPixel" class="stat-value">0</span>
+					</div>
+					<div class="performance-stat">
+						Allowed max deviation in pixel: <span id="allowedMaxDeviationInPixel" class="stat-value">0</span>
 					</div>
 				</div>
 			</div>
@@ -478,8 +494,13 @@
 		document.getElementById('totalTriangleRegisteredCount').innerHTML = Number(getTotalTriangleRegisteredCount()).toLocaleString('en-GB');
 		document.getElementById('instanceDrawCount').innerHTML = Number(getTotalInstanceRenderedCount()).toLocaleString('en-GB');
 		document.getElementById('triangleDrawCount').innerHTML = Number(getTotalTriangleRenderedCount()).toLocaleString('en-GB');
+		document.getElementById('triangleOutOfScreenCount').innerHTML = Number(getTotalTriangleOutOfScreenCount()).toLocaleString('en-GB');
+		document.getElementById('totalTriangleTooSmallCount').innerHTML = Number(getTotalTriangleTooSmallCount()).toLocaleString('en-GB');
 		document.getElementById('meshletRegisteredCount').innerHTML = Number(getMeshletRegisteredCount()).toLocaleString('en-GB');
 		document.getElementById('meshletDrawCount').innerHTML = Number(getTotalMeshletRenderedCount()).toLocaleString('en-GB');
+		document.getElementById('meshletTooDetailedCount').innerHTML = Number(getMeshletTooDetailedCount()).toLocaleString('en-GB');
+		document.getElementById('currentMaxDeviationInPixel').innerHTML = Number(getCurrentMaxDeviationInPixel()).toLocaleString('en-GB');
+		document.getElementById('allowedMaxDeviationInPixel').innerHTML = Number(getAllowedMaxDeviationInPixel()).toLocaleString('en-GB');
 
 		setTimeout(()=> {
 			updateStats();

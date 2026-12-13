@@ -113,6 +113,7 @@ void RenderingPipeline::initializeResources(const Wolf::ResourceNonOwner<Wolf::B
 	m_skyBoxManager->initializeResources(bufferPoolInterface, pushDataToGPUManager);
 	m_forwardPass->initializeResources(bufferPoolInterface, pushDataToGPUManager);
 	m_compositionPass->initializeResources(bufferPoolInterface, pushDataToGPUManager);
+	m_preDepthPass->setPushDataToGPUManager(pushDataToGPUManager);
 }
 
 void RenderingPipeline::update(Wolf::WolfEngine* wolfInstance)

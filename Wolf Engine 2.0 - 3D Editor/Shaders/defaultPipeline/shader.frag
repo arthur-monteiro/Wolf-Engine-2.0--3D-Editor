@@ -4,7 +4,7 @@ layout (location = 0) in vec3 inViewPos;
 layout (location = 1) in vec2 inTexCoords;
 layout (location = 2) flat in uint inMaterialID;
 layout (location = 3) in mat3 inTBN;
-layout (location = 6) in vec3 inWorldSpaceNormal;
+layout (location = 6) in float inDeviationInPixel;
 layout (location = 7) in vec3 inWorldSpacePos;
 layout (location = 8) flat in uint inEntityId;
 layout (location = 9) flat in uint inLOD;
@@ -25,6 +25,7 @@ layout(binding = 0, set = 1, std140) uniform readonly UniformBufferDisplay
 layout (binding = 0, set = 4, r16f) uniform image2D shadowMask;
 
 #include "../common/displayTypes.glsl"
+#include "../common/flags.glsl"
 #include "../common/colorSpaceTransformations.glsl"
 
 const float PI = 3.14159265359;
@@ -119,6 +120,21 @@ vec3 computeColorFromUint(uint value)
     return vec3(col) / 255.0;
 }
 
+vec3 errorHeatmap(float err, float maxErr) 
+{
+    float t = clamp(err / maxErr, 0.0, 1.0);
+
+    vec3 good = vec3(0.10, 0.75, 0.25); // green
+    vec3 mid  = vec3(0.95, 0.80, 0.10); // yellow
+    vec3 bad  = vec3(0.95, 0.15, 0.15); // red
+
+    if (t < 0.5) 
+    {
+        return mix(good, mid, t * 2.0);
+    }
+    return mix(mid, bad, (t - 0.5) * 2.0);
+}
+
 void main() 
 {
     MaterialInfo materialInfo = fetchMaterial(inTexCoords, inMaterialID, inTBN, inWorldSpacePos);
@@ -206,6 +222,17 @@ void main()
     else if (ubDisplay.displayType == DISPLAY_TYPE_MESHLET_CLUSTER)
     {
         outColor = vec4(computeColorFromUint(inMeshletClusterId + 1), 1.0);
+    }
+    else if (ubDisplay.displayType == DISPLAY_TYPE_DEVIATION_IN_PIXEL)
+    {
+        if (inDeviationInPixel == 0.0)
+            outColor = vec4(1.0, 1.0, 1.0, 1.0);
+        else
+        {
+            float maxExpectedError = 100.0;
+            vec3 col = errorHeatmap(inDeviationInPixel, maxExpectedError);
+            outColor = vec4(col, 1.0);
+        }
     }
     else
         outColor = vec4(1.0, 0.0, 0.0, 1.0);

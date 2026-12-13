@@ -13,6 +13,7 @@
 #include "RenderingPipeline.h"
 #include "AssetManager.h"
 #include "EditorGPUDataTransfersManager.h"
+#include "MeshletStreamingTelemetry.h"
 
 class SystemManager
 {
@@ -59,8 +60,13 @@ private:
 	ultralight::JSValue getTotalTriangleRegisteredCountJSCallback(const ultralight::JSObject& thisObject, const ultralight::JSArgs& args);
 	ultralight::JSValue getTotalInstanceRenderedCountJSCallback(const ultralight::JSObject& thisObject, const ultralight::JSArgs& args);
 	ultralight::JSValue getTotalTriangleRenderedCountJSCallback(const ultralight::JSObject& thisObject, const ultralight::JSArgs& args);
+	ultralight::JSValue getTotalTriangleOutOfScreenCountJSCallback(const ultralight::JSObject& thisObject, const ultralight::JSArgs& args);
+	ultralight::JSValue getTotalTriangleTooSmallCountJSCallback(const ultralight::JSObject& thisObject, const ultralight::JSArgs& args);
 	ultralight::JSValue getMeshletRegisteredCountJSCallback(const ultralight::JSObject& thisObject, const ultralight::JSArgs& args);
 	ultralight::JSValue getTotalMeshletRenderedCountJSCallback(const ultralight::JSObject& thisObject, const ultralight::JSArgs& args);
+	ultralight::JSValue getMeshletTooDetailedCountJSCallback(const ultralight::JSObject& thisObject, const ultralight::JSArgs& args);
+	ultralight::JSValue getCurrentMaxDeviationInPixelJSCallback(const ultralight::JSObject& thisObject, const ultralight::JSArgs& args);
+	ultralight::JSValue getAllowedMaxDeviationInPixelJSCallback(const ultralight::JSObject& thisObject, const ultralight::JSArgs& args);
 	void openVRAMTrackingPageJSCallback(const ultralight::JSObject& thisObject, const ultralight::JSArgs& args);
 	void openSystemRAMTrackingPageJSCallback(const ultralight::JSObject& thisObject, const ultralight::JSArgs& args);
 	ultralight::JSValue pickFileJSCallback(const ultralight::JSObject& thisObject, const ultralight::JSArgs& args);
@@ -109,6 +115,7 @@ private:
 	Wolf::ResourceUniqueOwner<AssetManager> m_assetManager; // Needs to be deleted after renderer
 	Wolf::ResourceUniqueOwner<RenderingPipeline> m_renderer;
 	Wolf::NullableResourceNonOwner<Wolf::BufferPoolInterface> m_bufferPoolInterface;
+	Wolf::ResourceUniqueOwner<MeshletStreamingTelemetry> m_meshletStreamingTelemetry;
 
 	/* FPS counter */
 	uint32_t m_currentFramesAccumulated = 0;

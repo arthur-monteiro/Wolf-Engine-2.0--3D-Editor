@@ -10,12 +10,14 @@
 #include <unordered_set>
 
 #include <ConfigurationHelper.h>
+#include <ProfilerCommon.h>
 
 #include "AssetManager.h"
 #include "CacheHelper.h"
 #include "CodeFileHashes.h"
 #include "EditorConfiguration.h"
 #include "MathsUtilsEditor.h"
+#include "MeshletStreamingTelemetry.h"
 
 template <typename T>
 void MeshFormatter::optimizeMeshData(std::vector<T>& outputVertices, std::vector<uint32_t>& outputIndices, const std::vector<T>& inputVertices, const std::vector<uint32_t>& inputIndices)
@@ -1251,6 +1253,9 @@ void MeshFormatter::readMeshletData(std::vector<Vertex3D>& outStaticVertices, st
 	}
 	CacheHelper::readVector(meshletCacheFile, outStaticVertices);
 	CacheHelper::readVector(meshletCacheFile, outIndices);
+
+	const uint64_t meshletBytes = outStaticVertices.size() * sizeof(Vertex3D) + outIndices.size() * sizeof(uint8_t);
+	g_meshletStreamingTelemetry->recordStreamedMeshlet(meshletBytes);
 }
 
 void MeshFormatter::writeMeshlet(std::ofstream& file, const Meshlet& meshlet)
@@ -1716,6 +1721,10 @@ Wolf::BoundingSphere MeshFormatter::computeMeshletsForGroup(const MeshletGroupIn
 			targetError,
 			&simplificationError);
 
+		// Converting simplification error into absolute (meshopt_simplifySloppy returns relative error)
+		float scale = meshopt_simplifyScale(reinterpret_cast<const float*>(mergedVertices.data()), mergedVertices.size(), sizeof(Vertex3D));
+		simplificationError = simplificationError * scale;
+
 		simplifiedIndices.resize(newIndexCount);
 
 		//Wolf::Debug::sendInfo("Simplified " + std::to_string(mergedIndices.size()) + " into " + std::to_string(simplifiedIndices.size()) + " indices. Target index count: " +
@@ -1726,7 +1735,7 @@ Wolf::BoundingSphere MeshFormatter::computeMeshletsForGroup(const MeshletGroupIn
 
 	for (uint32_t childIdx : group.m_meshletIndices)
 	{
-		m_meshlets[childIdx].m_parentLodError = std::min(m_meshlets[childIdx].m_parentLodError, parentNodeLodError);
+		m_meshlets[childIdx].m_parentLodError = parentNodeLodError;
 		m_meshlets[childIdx].m_parentGroupBoundingSphere = groupSphere;
 	}
 

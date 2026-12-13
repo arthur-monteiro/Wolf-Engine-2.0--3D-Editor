@@ -119,6 +119,11 @@ SystemManager::SystemManager()
 	// Ensure main camera is ready for the first frame
 	m_wolfInstance->getCameraList().addCameraForThisFrame(m_camera.get(), CommonCameraIndices::CAMERA_IDX_MAIN);
 	m_wolfInstance->getCameraList().moveToNextFrame();
+
+	if (Wolf::g_configuration->getUseMeshlets())
+	{
+		m_meshletStreamingTelemetry.reset(new MeshletStreamingTelemetry());
+	}
 }
 
 void SystemManager::run()
@@ -333,8 +338,13 @@ void SystemManager::bindUltralightCallbacks(ultralight::JSObject& jsObject)
 	jsObject["getTotalTriangleRegisteredCount"] = static_cast<ultralight::JSCallbackWithRetval>(std::bind(&SystemManager::getTotalTriangleRegisteredCountJSCallback, this, std::placeholders::_1, std::placeholders::_2));
 	jsObject["getTotalInstanceRenderedCount"] = static_cast<ultralight::JSCallbackWithRetval>(std::bind(&SystemManager::getTotalInstanceRenderedCountJSCallback, this, std::placeholders::_1, std::placeholders::_2));
 	jsObject["getTotalTriangleRenderedCount"] = static_cast<ultralight::JSCallbackWithRetval>(std::bind(&SystemManager::getTotalTriangleRenderedCountJSCallback, this, std::placeholders::_1, std::placeholders::_2));
+	jsObject["getTotalTriangleOutOfScreenCount"] = static_cast<ultralight::JSCallbackWithRetval>(std::bind(&SystemManager::getTotalTriangleOutOfScreenCountJSCallback, this, std::placeholders::_1, std::placeholders::_2));
+	jsObject["getTotalTriangleTooSmallCount"] = static_cast<ultralight::JSCallbackWithRetval>(std::bind(&SystemManager::getTotalTriangleTooSmallCountJSCallback, this, std::placeholders::_1, std::placeholders::_2));
 	jsObject["getMeshletRegisteredCount"] = static_cast<ultralight::JSCallbackWithRetval>(std::bind(&SystemManager::getMeshletRegisteredCountJSCallback, this, std::placeholders::_1, std::placeholders::_2));
 	jsObject["getTotalMeshletRenderedCount"] = static_cast<ultralight::JSCallbackWithRetval>(std::bind(&SystemManager::getTotalMeshletRenderedCountJSCallback, this, std::placeholders::_1, std::placeholders::_2));
+	jsObject["getMeshletTooDetailedCount"] = static_cast<ultralight::JSCallbackWithRetval>(std::bind(&SystemManager::getMeshletTooDetailedCountJSCallback, this, std::placeholders::_1, std::placeholders::_2));
+	jsObject["getCurrentMaxDeviationInPixel"] = static_cast<ultralight::JSCallbackWithRetval>(std::bind(&SystemManager::getCurrentMaxDeviationInPixelJSCallback, this, std::placeholders::_1, std::placeholders::_2));
+	jsObject["getAllowedMaxDeviationInPixel"] = static_cast<ultralight::JSCallbackWithRetval>(std::bind(&SystemManager::getAllowedMaxDeviationInPixelJSCallback, this, std::placeholders::_1, std::placeholders::_2));
 	jsObject["openVRAMTrackingPage"] = std::bind(&SystemManager::openVRAMTrackingPageJSCallback, this, std::placeholders::_1, std::placeholders::_2);
 	jsObject["openSystemRAMTrackingPage"] = std::bind(&SystemManager::openSystemRAMTrackingPageJSCallback, this, std::placeholders::_1, std::placeholders::_2);
 	jsObject["addEntity"] = std::bind(&SystemManager::addEntityJSCallback, this, std::placeholders::_1, std::placeholders::_2);
@@ -462,6 +472,22 @@ ultralight::JSValue SystemManager::getTotalTriangleRenderedCountJSCallback(const
 	return { triangleCountStr.c_str() };
 }
 
+ultralight::JSValue SystemManager::getTotalTriangleOutOfScreenCountJSCallback(const ultralight::JSObject &thisObject, const ultralight::JSArgs &args)
+{
+	if (!m_wolfInstance) return "";
+
+	const std::string triangleCountStr = std::to_string(m_renderer->getTriangleCountOffScreen());
+	return { triangleCountStr.c_str() };
+}
+
+ultralight::JSValue SystemManager::getTotalTriangleTooSmallCountJSCallback(const ultralight::JSObject &thisObject, const ultralight::JSArgs &args)
+{
+	if (!m_wolfInstance) return "";
+
+	const std::string triangleCountStr = std::to_string(m_renderer->getTriangleCountTooSmall());
+	return { triangleCountStr.c_str() };
+}
+
 ultralight::JSValue SystemManager::getMeshletRegisteredCountJSCallback(const ultralight::JSObject& thisObject, const ultralight::JSArgs& args)
 {
 	if (!m_wolfInstance) return "";
@@ -476,6 +502,30 @@ ultralight::JSValue SystemManager::getTotalMeshletRenderedCountJSCallback(const 
 
 	const std::string drawCountStr = std::to_string(m_wolfInstance->getInstanceMeshRenderer()->getMeshletRenderedCount());
 	return { drawCountStr.c_str() };
+}
+
+ultralight::JSValue SystemManager::getMeshletTooDetailedCountJSCallback(const ultralight::JSObject &thisObject, const ultralight::JSArgs &args)
+{
+	if (!m_wolfInstance) return "";
+
+	const std::string triangleCountStr = std::to_string(m_renderer->getMeshletTooDetailedCount());
+	return { triangleCountStr.c_str() };
+}
+
+ultralight::JSValue SystemManager::getCurrentMaxDeviationInPixelJSCallback(const ultralight::JSObject &thisObject, const ultralight::JSArgs &args)
+{
+	if (!m_wolfInstance) return "";
+
+	const std::string maxDeviationInPixelStr = std::to_string(m_wolfInstance->getInstanceMeshRenderer()->getMaxDrawnDeviationInPixel());
+	return { maxDeviationInPixelStr.c_str() };
+}
+
+ultralight::JSValue SystemManager::getAllowedMaxDeviationInPixelJSCallback(const ultralight::JSObject &thisObject, const ultralight::JSArgs &args)
+{
+	if (!m_wolfInstance) return "";
+
+	const std::string maxDeviationInPixelStr = std::to_string(m_wolfInstance->getInstanceMeshRenderer()->getMaxAllowedDeviationInPixel());
+	return { maxDeviationInPixelStr.c_str() };
 }
 
 void SystemManager::openVRAMTrackingPageJSCallback(const ultralight::JSObject& thisObject, const ultralight::JSArgs& args)
@@ -827,6 +877,8 @@ void SystemManager::displayTypeSelectChangedJSCallback(const ultralight::JSObjec
 		m_inModificationGameContext.displayType = GameContext::DisplayType::MESHLET_GROUP;
 	else if (displayType == "meshletCluster")
 		m_inModificationGameContext.displayType = GameContext::DisplayType::MESHLET_CLUSTER;
+	else if (displayType == "deviationInPixel")
+		m_inModificationGameContext.displayType = GameContext::DisplayType::DEVIATION_IN_PIXEL;
 	else if (displayType == "lighting")
 		m_inModificationGameContext.displayType = GameContext::DisplayType::LIGHTING;
 	else if (displayType == "entityIdx")
@@ -1111,6 +1163,7 @@ void SystemManager::updateBeforeFrame()
 	}
 
 	m_debugRenderingManager->clearBeforeFrame();
+	m_meshletStreamingTelemetry->flushToTracy();
 
 	if (m_requestRemoveSelectedEntity)
 	{

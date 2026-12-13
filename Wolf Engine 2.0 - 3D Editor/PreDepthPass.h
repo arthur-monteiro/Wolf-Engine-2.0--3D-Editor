@@ -19,12 +19,17 @@ public:
 		const Wolf::ResourceNonOwner<CustomSceneRenderPass>& customSceneRenderPass)
 		: m_editorParams(editorParams), m_copyOutput(copyOutput), m_updateGPUBuffersPass(updateGPUBuffersPass), m_computeVertexDataPass(computeVertexDataPass), m_customSceneRenderPass(customSceneRenderPass) {}
 
+	void setPushDataToGPUManager(const Wolf::ResourceNonOwner<Wolf::GPUDataTransfersManagerInterface>& gpuDataTransfersManager) { m_gpuDataTransfersManager = gpuDataTransfersManager; }
+
 	void initializeResources(const Wolf::InitializationContext& context) override;
 	void resize(const Wolf::InitializationContext& context) override;
 	void record(const Wolf::RecordContext& context) override;
 	void submit(const Wolf::SubmitContext& context) override;
 
 	Wolf::Image* getOutput() const override { return m_depthImage.get(); }
+	uint32_t getTriangleCountOffScreen() const { return m_debugData.m_triangleCountOffScreen; }
+	uint32_t getTriangleCountTooSmall() const { return m_debugData.m_triangleCountTooSmall; }
+	uint32_t getMeshletTooDetailedCount() const { return m_debugData.m_meshletCountAllTrianglesTooSmall; }
 
 private:
 	uint32_t getWidth() override { return m_swapChainWidth; }
@@ -45,6 +50,20 @@ private:
 	uint32_t m_swapChainWidth = 0;
 	uint32_t m_swapChainHeight = 0;
 
+	/* Resources */
+	Wolf::DescriptorSetLayoutGenerator m_descriptorSetLayoutGenerator;
+	Wolf::ResourceUniqueOwner<Wolf::DescriptorSet> m_descriptorSet;
+	Wolf::ResourceUniqueOwner<Wolf::DescriptorSetLayout> m_descriptorSetLayout;
+
+	struct ReadbackDebugData
+	{
+		uint32_t m_triangleCountOffScreen;
+		uint32_t m_triangleCountTooSmall;
+		uint32_t m_meshletCountAllTrianglesTooSmall;
+	} m_debugData;
+	Wolf::ResourceUniqueOwner<Wolf::Buffer> m_readbackDebugDataBuffer;
+	Wolf::ResourceUniqueOwner<Wolf::ReadableBuffer> m_readbackDebugDataReadableBuffer;
+
 	/* Params */
 	bool m_copyOutput;
 
@@ -52,5 +71,6 @@ private:
 	Wolf::ResourceNonOwner<UpdateGPUBuffersPass> m_updateGPUBuffersPass;
 	Wolf::ResourceNonOwner<ComputeVertexDataPass> m_computeVertexDataPass;
 	Wolf::ResourceNonOwner<CustomSceneRenderPass> m_customSceneRenderPass;
+	Wolf::NullableResourceNonOwner<Wolf::GPUDataTransfersManagerInterface> m_gpuDataTransfersManager;
 };
 

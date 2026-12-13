@@ -48,7 +48,10 @@ public:
 	void setAssetManager(const Wolf::ResourceNonOwner<AssetManager>& assetManager) const;
 	void initDebug(const Wolf::ResourceNonOwner<DebugRenderingManager>& debugRenderingManager) const;
 
-	bool hasRayTracing() const override { return static_cast<bool>(m_rayTracedWorldDebugPass); };
+	bool hasRayTracing() const override { return static_cast<bool>(m_rayTracedWorldDebugPass); }
+	uint32_t getTriangleCountOffScreen() const { return m_preDepthPass->getTriangleCountOffScreen(); }
+	uint32_t getTriangleCountTooSmall() const { return m_preDepthPass->getTriangleCountTooSmall(); }
+	uint32_t getMeshletTooDetailedCount() const { return m_preDepthPass->getMeshletTooDetailedCount(); }
 	Wolf::ResourceNonOwner<SkyBoxManager> getSkyBoxManager() override;
 	Wolf::ResourceNonOwner<ContaminationUpdatePass> getContaminationUpdatePass() override;
 	Wolf::ResourceNonOwner<CustomSceneRenderPass> getCustomRenderPass() override;

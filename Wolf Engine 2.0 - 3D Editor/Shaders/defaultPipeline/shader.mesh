@@ -1,14 +1,25 @@
 #extension GL_EXT_mesh_shader : require
 #extension GL_EXT_nonuniform_qualifier : enable
 
+#include "../common/flags.glsl"
+
 layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 layout(triangles, max_vertices = 64, max_primitives = 126) out;
+
+#ifdef PRE_DEPTH_PASS
+layout(std430, binding = 0, set = 1) restrict buffer OutDebugData
+{
+   	uint triangleCountOffScreen;
+    uint triangleCountTooSmall;
+    uint meshletCountAllTrianglesTooSmall;
+} outDebugData;
+#endif
 
 layout(location = 0) out vec3 outViewPos[];
 layout(location = 1) out vec2 outTexCoord[];
 layout(location = 2) out flat uint outMaterialIdx[];
 layout(location = 3) out mat3 outTBN[];
-layout(location = 6) out vec3 outWorldSpaceNormal[];
+layout(location = 6) out float outDeviationInPixel[];
 layout(location = 7) out vec3 outWorldSpacePos[];
 layout(location = 8) out flat uint outEntityId[];
 layout(location = 9) out flat uint outLOD[];
@@ -16,6 +27,69 @@ layout(location = 10) out flat uint outDrawId[];
 layout(location = 11) out flat uint outMeshletGroupId[];
 layout(location = 12) out flat uint outTriangleId[];
 layout(location = 13) out flat uint outMeshletClusterId[];
+
+#ifdef PRE_DEPTH_PASS
+float edgeFunction2D(vec2 a, vec2 b, vec2 c)
+{
+    return (c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x);
+}
+
+bool triangleCoversAnyPixelCenter(vec2 a, vec2 b, vec2 c)
+{
+    float area2 = edgeFunction2D(a, b, c);
+    if (abs(area2) < 1e-6)
+    {
+        return false;
+    }
+    if (area2 < 0.0)
+    {
+        vec2 tmp = b;
+        b = c;
+        c = tmp;
+        area2 = -area2;
+    }
+
+    vec2 minP = min(min(a, b), c);
+    vec2 maxP = max(max(a, b), c);
+
+    int minX = int(floor(minP.x - 0.5));
+    int maxX = int(floor(maxP.x - 0.5));
+    int minY = int(floor(minP.y - 0.5));
+    int maxY = int(floor(maxP.y - 0.5));
+
+    if (maxX < minX || maxY < minY)
+    {
+        return false;
+    }
+
+    const int MAX_SPAN = 16;
+    if ((maxX - minX) > MAX_SPAN || (maxY - minY) > MAX_SPAN)
+    {
+        return true;
+    }
+
+    for (int y = minY; y <= maxY; ++y)
+    {
+        for (int x = minX; x <= maxX; ++x)
+        {
+            vec2 p = vec2(float(x) + 0.5, float(y) + 0.5);
+            float w0 = edgeFunction2D(b, c, p);
+            float w1 = edgeFunction2D(c, a, p);
+            float w2 = edgeFunction2D(a, b, p);
+
+            if (w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0)
+            {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+shared uint sharedTooSmallCount;
+shared vec4 sharedClipPos[128];
+#endif
 
 void main() 
 {
@@ -28,9 +102,9 @@ void main()
     uint indexCount = meshletInstanceData.indexCount;
     uint indexOffset = meshletInstanceData.indexOffset;
     uint instanceIdx = meshletInstanceData.instanceIdx;
-    uint meshletIdx = meshletInstanceData.meshletIdx;
     uint groupMeshletIdx = meshletInstanceData.groupMeshletIdx;
     uint meshletClusterIdx = meshletInstanceData.clusterIdx;
+    float deviationInPixel = meshletInstanceData.deviationInPixel;
 
     CullingInstanceInfo cullingInstanceInfo = cullingInstancesInfo[instanceIdx];
 
@@ -55,21 +129,33 @@ void main()
         t = normalize(t - dot(t, n) * n);
         vec3 b = normalize(cross(t, n));
 
-        gl_MeshVerticesEXT[i].gl_Position = getProjectionMatrix() * viewPos;
+        vec4 clipPos = getProjectionMatrix() * viewPos;
+        gl_MeshVerticesEXT[i].gl_Position = clipPos;
+#ifdef PRE_DEPTH_PASS
+        sharedClipPos[i] = clipPos;
+#endif
         
         outViewPos[i]          = viewPos.xyz;
         outTexCoord[i]         = texCoords;
         outMaterialIdx[i]      = cullingInstanceInfo.materialIdx;
         outTBN[i]              = transpose(mat3(t, b, n));
-        outWorldSpaceNormal[i] = normalize(normal);
+        outDeviationInPixel[i]= deviationInPixel;
         outWorldSpacePos[i]    = worldPos.xyz;
         outEntityId[i]         = cullingInstanceInfo.customData;
-        outLOD[i]              = meshletIdx;
+        outLOD[i]              = vertexOffset; // TODO: find hierarchy level from meshletClusterIdx (if needed)
         outDrawId[i]           = vertexOffset;
         outMeshletGroupId[i]   = groupMeshletIdx;
         outTriangleId[i]       = vertexOffset + i;
         outMeshletClusterId[i] = meshletClusterIdx;
     }
+
+#ifdef PRE_DEPTH_PASS
+    if (threadIdx == 0u)
+    {
+        sharedTooSmallCount = 0u;
+    }
+    barrier();
+#endif
 
     for (uint i = threadIdx; i < indexCount / 3; i += gl_WorkGroupSize.x) 
     {
@@ -81,6 +167,53 @@ void main()
             indices[baseIdx + 2u]
         );
 
-        gl_PrimitiveTriangleIndicesEXT[i] = primitiveIndices;
+        bool emitTriangle = true;
+
+#ifdef PRE_DEPTH_PASS
+        vec4 p0 = sharedClipPos[primitiveIndices.x];
+        vec4 p1 = sharedClipPos[primitiveIndices.y];
+        vec4 p2 = sharedClipPos[primitiveIndices.z];
+
+        bool v0Off = (p0.w <= 0.0) || any(greaterThan(abs(p0.xy), vec2(p0.w)));
+        bool v1Off = (p1.w <= 0.0) || any(greaterThan(abs(p1.xy), vec2(p1.w)));
+        bool v2Off = (p2.w <= 0.0) || any(greaterThan(abs(p2.xy), vec2(p2.w)));
+
+        bool allOffScreen = v0Off && v1Off && v2Off;
+        if (allOffScreen)
+        {
+            atomicAdd(outDebugData.triangleCountOffScreen, 1u);
+            emitTriangle = false;
+        }
+        else if (p0.w > 0.0 && p1.w > 0.0 && p2.w > 0.0)
+        {
+            vec4 viewport = getViewport();
+
+            vec2 px0 = ((p0.xy / p0.w) * 0.5 + 0.5) * viewport.zw;
+            vec2 px1 = ((p1.xy / p1.w) * 0.5 + 0.5) * viewport.zw;
+            vec2 px2 = ((p2.xy / p2.w) * 0.5 + 0.5) * viewport.zw;
+
+            float areaPx = 0.5 * abs(edgeFunction2D(px0, px1, px2));
+
+            if (!triangleCoversAnyPixelCenter(px0, px1, px2))
+            {
+                atomicAdd(outDebugData.triangleCountTooSmall, 1u);
+                emitTriangle = false;
+            }
+            if (areaPx < 1.0)
+            {
+                atomicAdd(sharedTooSmallCount, 1u);
+            }
+        }
+#endif
+
+        gl_PrimitiveTriangleIndicesEXT[i] = emitTriangle ? primitiveIndices : uvec3(0u, 0u, 0u);
     }
+
+#ifdef PRE_DEPTH_PASS
+    barrier();
+    if (threadIdx == 0u && indexCount / 3u > 0u && sharedTooSmallCount == indexCount / 3u)
+    {
+        atomicAdd(outDebugData.meshletCountAllTrianglesTooSmall, 1u);
+    }
+#endif
 }
